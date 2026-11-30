@@ -195,6 +195,7 @@ import com.cue.offlinebrain.ui.VoiceSettingsScreen
 import com.cue.offlinebrain.ui.OnlineSettingsScreen
 import com.cue.offlinebrain.ui.PermissionsSettingsScreen
 import com.cue.offlinebrain.ui.AboutHelpScreen
+import com.cue.offlinebrain.ui.StorageScreen
 import com.cue.offlinebrain.notifications.NotificationAccessState
 import com.cue.offlinebrain.overlay.FloatingAssistantOverlayService
 import java.text.DateFormat

@@ -852,6 +852,10 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setNotificationRetentionDays(days: Int) {
+        setting { setNotificationRetentionDays(days) }
+    }
+
     fun setActivityLogRetentionDays(days: Int) {
         setting { setActivityLogRetentionDays(days) }
     }

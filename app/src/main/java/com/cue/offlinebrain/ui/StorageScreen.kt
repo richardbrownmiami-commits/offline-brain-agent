@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cue.offlinebrain.OfflineBrainApplication
 import com.cue.offlinebrain.data.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,7 +38,8 @@ fun StorageScreen(vm: BrainViewModel, settings: AppSettings, onBack: () -> Unit)
                     (if (shmFile.exists()) shmFile.length() else 0L)
             dbSizeBytes = size
 
-            val dao = vm.app.database.dao()
+            val app = context.applicationContext as OfflineBrainApplication
+            val dao = app.database.dao()
             val stats = listOf(
                 TableStat("Notifications", dao.notificationRowCount()),
                 TableStat("Messages", dao.messageRowCount()),
