@@ -14,9 +14,14 @@ import java.security.SecureRandom
 @Database(
     entities = [
         MessageEntity::class, AlarmEntity::class, NoteEntity::class, NotificationEntity::class, FaqEntity::class,
-        AutomationRuleEntity::class, MacroEntity::class, ClipboardEntryEntity::class, WorkerCacheEntity::class
+        AutomationRuleEntity::class, MacroEntity::class, ClipboardEntryEntity::class, WorkerCacheEntity::class,
+        ActivityEventEntity::class, PhoneSmsEntity::class, PhoneCallEntity::class, EventValueEntity::class, AliasMapEntity::class
     ],
-    version = 5,
+    views = [
+        EventView::class,
+        AppActivityView::class
+    ],
+    version = 6,
     exportSchema = true
 )
 abstract class BrainDatabase : RoomDatabase() {
@@ -63,6 +68,138 @@ abstract class BrainDatabase : RoomDatabase() {
                     UPDATE `notifications` SET `category` = 'System'
                     WHERE (lower(`packageName`) LIKE 'com.xiaomi.%' OR lower(`packageName`) LIKE 'com.miui.%')
                       AND `category` = 'Other'
+                """.trimIndent())
+            }
+        }
+
+        
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `activity_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `time` INTEGER NOT NULL,
+                        `activity` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `detail` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL DEFAULT '',
+                        `isOngoing` INTEGER NOT NULL DEFAULT 0,
+                        `isGap` INTEGER NOT NULL DEFAULT 0,
+                        `gapStart` INTEGER NOT NULL DEFAULT 0,
+                        `gapEnd` INTEGER NOT NULL DEFAULT 0,
+                        `isUnread` INTEGER NOT NULL DEFAULT 1,
+                        `deletedAt` INTEGER DEFAULT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_activity_events_time` ON `activity_events` (`time`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_activity_events_source` ON `activity_events` (`source`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_activity_events_status` ON `activity_events` (`status`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `phone_sms` (
+                        `id` INTEGER PRIMARY KEY NOT NULL,
+                        `address` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `date` INTEGER NOT NULL,
+                        `type` INTEGER NOT NULL,
+                        `isUnread` INTEGER NOT NULL DEFAULT 0,
+                        `deletedAt` INTEGER DEFAULT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_phone_sms_date` ON `phone_sms` (`date`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_phone_sms_address` ON `phone_sms` (`address`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_phone_sms_name` ON `phone_sms` (`name`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `phone_calls` (
+                        `id` INTEGER PRIMARY KEY NOT NULL,
+                        `number` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `date` INTEGER NOT NULL,
+                        `type` INTEGER NOT NULL,
+                        `duration` INTEGER NOT NULL,
+                        `isUnread` INTEGER NOT NULL DEFAULT 0,
+                        `deletedAt` INTEGER DEFAULT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_phone_calls_date` ON `phone_calls` (`date`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_phone_calls_number` ON `phone_calls` (`number`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_phone_calls_name` ON `phone_calls` (`name`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `event_values` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `dataset` TEXT NOT NULL,
+                        `column` TEXT NOT NULL,
+                        `value` TEXT NOT NULL,
+                        `count` INTEGER NOT NULL DEFAULT 1,
+                        `lastSeen` INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_event_values_dataset_column_value` ON `event_values` (`dataset`, `column`, `value`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_event_values_value` ON `event_values` (`value`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `alias_map` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `alias` TEXT NOT NULL,
+                        `canonical` TEXT NOT NULL,
+                        `category` TEXT NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_alias_map_alias_category` ON `alias_map` (`alias`, `category`)")
+
+                db.execSQL("""
+                    CREATE VIEW IF NOT EXISTS `events` AS
+                    SELECT
+                        postedAt AS time,
+                        packageName AS app,
+                        category AS source,
+                        text AS data,
+                        title AS sender
+                    FROM notifications
+                    WHERE deletedAt IS NULL
+                    UNION ALL
+                    SELECT
+                        date AS time,
+                        'Messages' AS app,
+                        'Messages/SMS' AS source,
+                        body AS data,
+                        name AS sender
+                    FROM phone_sms
+                    WHERE deletedAt IS NULL
+                    UNION ALL
+                    SELECT
+                        date AS time,
+                        'Phone' AS app,
+                        'Calls' AS source,
+                        CASE WHEN duration > 0 THEN 'Duration: ' || duration || 's' ELSE 'Missed call' END AS data,
+                        name AS sender
+                    FROM phone_calls
+                    WHERE deletedAt IS NULL
+                    UNION ALL
+                    SELECT
+                        time AS time,
+                        CASE WHEN packageName != '' THEN packageName ELSE 'Offline Brain' END AS app,
+                        source AS source,
+                        detail AS data,
+                        activity AS sender
+                    FROM activity_events
+                    WHERE deletedAt IS NULL
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE VIEW IF NOT EXISTS `app_activity` AS
+                    SELECT
+                        time AS time,
+                        activity AS activity,
+                        source AS source,
+                        status AS status,
+                        detail AS detail
+                    FROM activity_events
+                    WHERE deletedAt IS NULL
                 """.trimIndent())
             }
         }
@@ -119,6 +256,7 @@ abstract class BrainDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_2_3)
                 .addMigrations(MIGRATION_3_4)
                 .addMigrations(MIGRATION_4_5)
+                .addMigrations(MIGRATION_5_6)
                 .fallbackToDestructiveMigration(false)
                 .build()
         }

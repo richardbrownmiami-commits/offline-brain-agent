@@ -123,10 +123,12 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
     var chatAlertsEnabled by rememberSaveable(settings.notificationChatAlertsEnabled) { mutableStateOf(settings.notificationChatAlertsEnabled) }
     var replyTo by remember { mutableStateOf<NotificationEntity?>(null) }
     var replyText by remember { mutableStateOf("") }
+    var showAllHistory by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var categoryMenu by remember { mutableStateOf<String?>(null) }
     var clearTarget by remember { mutableStateOf<String?>(null) }
+    var showClearReadConfirm by rememberSaveable { mutableStateOf(false) }
     var listenerEnabled by remember { mutableStateOf(NotificationAccessState.enabled(context)) }
     var listenerConnected by remember { mutableStateOf(NotificationAccessState.connected) }
     val pipelineState by NotificationPipelineTelemetry.snapshot.collectAsStateWithLifecycle()
@@ -154,7 +156,8 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
     }
     val packages = rows.map { it.packageName }.distinct().take(30)
     val filtered = rows.filter { row ->
-        (selectedCategory == null || row.category == selectedCategory) &&
+        (showAllHistory || row.isUnread) &&
+            (selectedCategory == null || row.category == selectedCategory) &&
             (query.isBlank() || listOf(row.title, row.text, row.packageName, row.groupName).any { it.contains(query, true) })
     }
     FeatureScaffold("Notifications", onBack) { padding ->
@@ -329,24 +332,48 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
                 OutlinedTextField(allowlist, { allowlist = it }, Modifier.fillMaxWidth(), label = { Text("Allowlist · one package name per line") }, minLines = 2)
                 OutlinedTextField(blocklist, { blocklist = it }, Modifier.fillMaxWidth(), label = { Text("Blocklist · one package name per line") }, minLines = 2)
                 Button(onClick = { vm.setNotificationPolicy(allowlist, blocklist) }, modifier = Modifier.fillMaxWidth()) { Text("Save filters") }
-                Text("Keep saved notifications for ${settings.notificationRetentionDays} days", color = MutedText, fontSize = 13.sp)
-                Slider(settings.notificationRetentionDays.toFloat(), { value -> vm.setting { setNotificationRetentionDays(value.toInt()) } }, valueRange = 1f..365f)
+                Text("Retention: ${if (settings.notificationRetentionDays == 0) "Keep forever (default)" else "${settings.notificationRetentionDays} days"}. Configured in Settings > Storage and retention.", color = MutedText, fontSize = 12.sp)
             }
             FeatureCard("Find saved notifications") {
                 Text("Category totals cover all retained records. This list shows the newest 500 records. Calls show caller only; SMS previews show sender only; chat previews show sender and message text.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search app, sender, or text") }, singleLine = true)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { selectedCategory = null }) { Text(if (selectedCategory == null) "✓ All" else "All") }
+                    OutlinedButton(onClick = { showAllHistory = false; selectedCategory = null }) {
+                        Text(if (!showAllHistory && selectedCategory == null) "✓ Unread" else "Unread")
+                    }
+                    OutlinedButton(onClick = { showAllHistory = true; selectedCategory = null }) {
+                        Text(if (showAllHistory && selectedCategory == null) "✓ All" else "All")
+                    }
                     NotificationCategory.labels.forEach { label ->
                         val count = counts.firstOrNull { it.category == label }?.count ?: 0
-                        OutlinedButton(onClick = { selectedCategory = if (selectedCategory == label) null else label }) {
-                            Text("${if (selectedCategory == label) "✓ " else ""}$label · $count")
+                        val isSelected = selectedCategory == label
+                        OutlinedButton(onClick = {
+                            selectedCategory = if (isSelected) null else label
+                        }) {
+                            Text("${if (isSelected) "✓ " else ""}$label · $count")
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { vm.markAllNotificationsUnread() }, modifier = Modifier.weight(1f)) { Text("Mark all unread") }
-                    OutlinedButton(onClick = { clearTarget = selectedCategory ?: "__ALL__" }, modifier = Modifier.weight(1f)) { Text(if (selectedCategory == null) "Clear all" else "Clear category") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { vm.markAllNotificationsRead() }, modifier = Modifier.weight(1f)) {
+                        Text("Mark all read", maxLines = 1)
+                    }
+                    if (selectedCategory != null) {
+                        val cat = selectedCategory!!
+                        OutlinedButton(onClick = { vm.markCategoryNotificationsRead(cat) }, modifier = Modifier.weight(1f)) {
+                            Text("Mark read", maxLines = 1)
+                        }
+                        OutlinedButton(onClick = { vm.markCategoryNotificationsUnread(cat) }, modifier = Modifier.weight(1f)) {
+                            Text("Mark unread", maxLines = 1)
+                        }
+                    } else {
+                        OutlinedButton(onClick = { vm.markAllNotificationsUnread() }, modifier = Modifier.weight(1f)) {
+                            Text("Mark all unread", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(onClick = { showClearReadConfirm = true }, modifier = Modifier.weight(1f)) {
+                        Text("Clear read", maxLines = 1)
+                    }
                 }
             }
             Text(if (settings.notificationLiveCaptureEnabled) "Recent saved notifications" else "Saved history · live capture is off", fontWeight = FontWeight.SemiBold)
@@ -406,6 +433,42 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
             dismissButton = { TextButton(onClick = { replyTo = null }) { Text("Cancel") } }
         )
     }
+    val undoState by vm.notificationDeleteUndo.collectAsStateWithLifecycle()
+    if (undoState != null) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Notifications cleared. Undo available for 10s.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                TextButton(onClick = { vm.undoNotificationDelete() }) {
+                    Text("Undo", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showClearReadConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearReadConfirm = false },
+            title = { Text("Clear read notifications?") },
+            text = { Text("This will remove read notifications from view. You can undo this action within 10 seconds.") },
+            confirmButton = {
+                Button(onClick = {
+                    showClearReadConfirm = false
+                    vm.clearReadNotifications()
+                }) { Text("Clear read") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearReadConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     clearTarget?.let { target ->
         val all = target == "__ALL__"
         AlertDialog(
@@ -435,7 +498,6 @@ private fun NotificationItemCard(
 ) {
     var showText by rememberSaveable(row.id) { mutableStateOf(false) }
     var categoryExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(row.id, row.isUnread) { if (row.isUnread) onMarkRead() }
     val sender = row.title.ifBlank { if (row.category == "Calls") "Caller not identified" else "Sender not identified" }
     val privateCategory = row.category == "Calls" || row.category == "Messages/SMS" || row.category == "Messages (SMS)"
     val safePreview = when (row.category) {
@@ -464,7 +526,7 @@ private fun NotificationItemCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { onCopy(safePreview) }, modifier = Modifier.weight(1f)) { Text("Copy") }
-                if (!row.isUnread) OutlinedButton(onClick = onMarkUnread, modifier = Modifier.weight(1f)) { Text("Mark unread") }
+                OutlinedButton(onClick = onMarkUnread, modifier = Modifier.weight(1f)) { Text("Mark unread") }
                 Box(Modifier.weight(1f)) {
                     OutlinedButton(onClick = { categoryExpanded = true }, modifier = Modifier.fillMaxWidth()) { Text("Move category") }
                     DropdownMenu(expanded = categoryExpanded, onDismissRequest = { categoryExpanded = false }) {

@@ -79,6 +79,7 @@ fun SettingsHomeScreen(onSelect: (String) -> Unit, onBack: () -> Unit) {
         SettingsCategory("Notification settings", "Saved history, live capture, filters and MIUI recovery", "notifications", Icons.Filled.Notifications),
         SettingsCategory("Phrases and macros", "Teach phrases, build safe macros and open tools", "tools", Icons.Filled.TaskAlt),
         SettingsCategory("Online sources", "Weather city, news feed and optional custom API", "online", Icons.Filled.CheckCircle),
+        SettingsCategory("Storage and retention", "Database size, breakdown per source and compact database", "storage", Icons.Filled.Storage),
         SettingsCategory("Privacy and security", "App lock, local data and clipboard history", "privacy", Icons.Filled.CheckCircle),
         SettingsCategory("Backup and restore", "Encrypted portable and scheduled backups", "backup", Icons.Filled.AttachFile),
         SettingsCategory("Permissions and battery", "Android access, Accessibility and MIUI guidance", "permissions", Icons.Filled.Settings),

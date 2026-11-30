@@ -440,6 +440,7 @@ private fun OfflineBrainApp(
                         "online" -> OnlineSettingsScreen(vm, settings) { nav.popBackStack() }
                         "backup" -> PrivacyScreen(securityFeature, settings, { nav.popBackStack() }, section = "backup")
                         "permissions" -> PermissionsSettingsScreen(vm) { nav.popBackStack() }
+                        "storage" -> StorageScreen(vm, settings) { nav.popBackStack() }
                         else -> AboutHelpScreen { nav.popBackStack() }
                     }
                 }

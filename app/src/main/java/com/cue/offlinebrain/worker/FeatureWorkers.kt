@@ -138,10 +138,16 @@ class PrivacyRetentionWorker(context: Context, params: WorkerParameters) : Corou
         try {
             val app = applicationContext as? OfflineBrainApplication ?: return@withContext Result.failure()
             val prefs = app.settings.settings.first()
-            val before = System.currentTimeMillis() - prefs.notificationRetentionDays * 24L * 60L * 60L * 1000L
-            app.repository.pruneLocalHistory(before)
+            if (prefs.notificationRetentionDays > 0) {
+                val before = System.currentTimeMillis() - prefs.notificationRetentionDays * 24L * 60L * 60L * 1000L
+                app.repository.pruneLocalHistory(before)
+            }
+            if (prefs.activityLogRetentionDays > 0) {
+                val before = System.currentTimeMillis() - prefs.activityLogRetentionDays * 24L * 60L * 60L * 1000L
+                app.repository.pruneActivityLog(before)
+            }
             FeatureWorkStatus.record(applicationContext, "local-privacy-retention-cleanup", "success")
-            CrashLog.record("PRIVACY", "local history retention cleanup completed")
+            CrashLog.record("PRIVACY", "local history retention cleanup completed (notifications=${prefs.notificationRetentionDays}d, activity=${prefs.activityLogRetentionDays}d)")
             Result.success()
         } catch (error: Exception) {
             FeatureWorkStatus.record(applicationContext, "local-privacy-retention-cleanup", "retry after error")

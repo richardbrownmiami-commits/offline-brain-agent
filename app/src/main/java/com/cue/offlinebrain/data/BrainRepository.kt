@@ -474,13 +474,15 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         }.timeInMillis else 0L
         val since = if (query.yesterdayOnly) yesterdayStart else todayStart
         val endBefore = if (query.yesterdayOnly) todayStart else 0L
+        val showAll = Regex("\\b(all|history|every)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val effectiveUnreadOnly = if (showAll) false else (query.unreadOnly || true)
         val selectedRows = when {
             query.notificationId != null -> listOfNotNull(db.dao().notificationById(query.notificationId))
-            query.fromApp != null && targetPackage != null -> db.dao().notificationsFromPackageFiltered(targetPackage, since, query.unreadOnly)
+            query.fromApp != null && targetPackage != null -> db.dao().notificationsFromPackageFiltered(targetPackage, since, effectiveUnreadOnly)
             query.fromApp != null -> emptyList()
-            category != null -> db.dao().notificationsByCategoryFiltered(category, since, query.unreadOnly)
-            !query.contact.isNullOrBlank() -> db.dao().searchNotificationsFiltered(query.contact, since, query.unreadOnly)
-            else -> db.dao().recentNotificationsFiltered(since, query.unreadOnly)
+            category != null -> db.dao().notificationsByCategoryFiltered(category, since, effectiveUnreadOnly)
+            !query.contact.isNullOrBlank() -> db.dao().searchNotificationsFiltered(query.contact, since, effectiveUnreadOnly)
+            else -> db.dao().recentNotificationsFiltered(since, effectiveUnreadOnly)
         }
         val missedOnly = Regex("\\bmissed\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val callPackages = setOf("com.android.server.telecom", "com.android.phone", "com.android.incallui", "com.android.dialer", "com.google.android.dialer")
@@ -707,6 +709,9 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     suspend fun pruneLocalHistory(before: Long) = withContext(Dispatchers.IO) {
         db.dao().deleteNotificationsBefore(before)
         db.dao().deleteClipboardBefore(before)
+    }
+    suspend fun pruneActivityLog(before: Long) = withContext(Dispatchers.IO) {
+        db.dao().deleteActivityEventsBefore(before)
     }
     suspend fun saveBackgroundCache(key: String, content: String) = withContext(Dispatchers.IO) {
         db.dao().putWorkerCache(WorkerCacheEntity(key, content.take(4_000)))

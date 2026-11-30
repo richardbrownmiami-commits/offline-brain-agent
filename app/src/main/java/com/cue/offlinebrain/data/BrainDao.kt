@@ -66,13 +66,17 @@ interface BrainDao {
     fun observeNotificationHistory(): Flow<List<NotificationEntity>>
     @Query("SELECT * FROM notifications WHERE deletedAt IS NULL AND (category = :category OR (:category = 'Messages/SMS' AND category = 'Messages (SMS)') OR (:category = 'Food' AND category = 'Food and delivery')) ORDER BY postedAt DESC LIMIT 200")
     suspend fun notificationsByCategory(category: String): List<NotificationEntity>
-    @Query("SELECT CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END AS category, COUNT(*) AS count FROM notifications WHERE deletedAt IS NULL GROUP BY CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END ORDER BY category")
+    @Query("SELECT CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END AS category, COUNT(*) AS count FROM notifications WHERE deletedAt IS NULL AND isUnread = 1 GROUP BY CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END ORDER BY category")
     suspend fun notificationCategoryCounts(): List<NotificationCategoryCount>
-    @Query("SELECT CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END AS category, COUNT(*) AS count FROM notifications WHERE deletedAt IS NULL GROUP BY CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END ORDER BY category")
+    @Query("SELECT CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END AS category, COUNT(*) AS count FROM notifications WHERE deletedAt IS NULL AND isUnread = 1 GROUP BY CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END ORDER BY category")
     fun observeNotificationCategoryCounts(): Flow<List<NotificationCategoryCount>>
+    @Query("SELECT CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END AS category, COUNT(*) AS count FROM notifications WHERE deletedAt IS NULL GROUP BY CASE WHEN category = 'Messages (SMS)' THEN 'Messages/SMS' WHEN category = 'Food and delivery' THEN 'Food' ELSE category END ORDER BY category")
+    suspend fun notificationCategoryCountsAll(): List<NotificationCategoryCount>
     @Query("SELECT packageName, COUNT(*) AS count FROM notifications WHERE deletedAt IS NULL GROUP BY packageName ORDER BY packageName")
     suspend fun notificationPackageCounts(): List<NotificationPackageCount>
+    @Query("SELECT COUNT(*) FROM notifications WHERE deletedAt IS NULL AND isUnread = 1") suspend fun notificationUnreadRowCount(): Int
     @Query("SELECT COUNT(*) FROM notifications WHERE deletedAt IS NULL") suspend fun notificationRowCount(): Int
+    @Query("SELECT id FROM notifications WHERE deletedAt IS NULL AND isUnread = 0") suspend fun readNotificationIds(): List<Long>
     @Query("SELECT MAX(postedAt) FROM notifications WHERE deletedAt IS NULL") suspend fun latestNotificationTime(): Long?
     @Query("SELECT COUNT(*) FROM notifications WHERE deletedAt IS NULL AND isUnread = 0 AND (:category = '' OR category = :category OR (:category = 'Messages/SMS' AND category = 'Messages (SMS)') OR (:category = 'Food' AND category = 'Food and delivery'))")
     suspend fun readNotificationCount(category: String = ""): Int
@@ -165,6 +169,37 @@ interface BrainDao {
     @Query("DELETE FROM macros") suspend fun clearAllMacros()
     @Query("DELETE FROM clipboard_history") suspend fun clearAllClipboardHistory()
     @Query("DELETE FROM worker_cache") suspend fun clearAllWorkerCache()
+
+    // Storage counts
+    @Query("SELECT COUNT(*) FROM messages") suspend fun messageRowCount(): Int
+    @Query("SELECT COUNT(*) FROM notes") suspend fun noteRowCount(): Int
+    @Query("SELECT COUNT(*) FROM alarms") suspend fun alarmRowCount(): Int
+    @Query("SELECT COUNT(*) FROM activity_events WHERE deletedAt IS NULL") suspend fun activityEventRowCount(): Int
+    @Query("SELECT COUNT(*) FROM phone_sms WHERE deletedAt IS NULL") suspend fun phoneSmsRowCount(): Int
+    @Query("SELECT COUNT(*) FROM phone_calls WHERE deletedAt IS NULL") suspend fun phoneCallRowCount(): Int
+
+    // Activity Events
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertActivityEvent(event: ActivityEventEntity): Long
+    @Query("SELECT * FROM activity_events WHERE deletedAt IS NULL ORDER BY time DESC LIMIT 200") fun observeActivityEvents(): Flow<List<ActivityEventEntity>>
+    @Query("DELETE FROM activity_events WHERE time < :before") suspend fun deleteActivityEventsBefore(before: Long)
+    @Query("DELETE FROM activity_events") suspend fun clearAllActivityEvents()
+
+    // SMS & Calls mirror
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertPhoneSms(sms: List<PhoneSmsEntity>)
+    @Query("SELECT MAX(date) FROM phone_sms") suspend fun latestPhoneSmsDate(): Long?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertPhoneCalls(calls: List<PhoneCallEntity>)
+    @Query("SELECT MAX(date) FROM phone_calls") suspend fun latestPhoneCallDate(): Long?
+
+    // Values & Aliases
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertEventValues(values: List<EventValueEntity>)
+    @Query("SELECT value FROM event_values WHERE dataset = :dataset AND `column` = :column ORDER BY count DESC LIMIT 500") suspend fun valuesForColumn(dataset: String, column: String): List<String>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAliases(aliases: List<AliasMapEntity>)
+    @Query("SELECT * FROM alias_map") suspend fun allAliases(): List<AliasMapEntity>
+
+    // Events view query
+    @Query("SELECT * FROM events ORDER BY time DESC LIMIT 200") suspend fun recentEvents(): List<EventView>
+    @Query("SELECT * FROM app_activity ORDER BY time DESC LIMIT 200") suspend fun recentAppActivity(): List<AppActivityView>
 }
+
 
 data class NotificationPackageCount(val packageName: String, val count: Int)
