@@ -16,13 +16,14 @@ val releaseSigningProperties = Properties().apply {
 }
 
 val gitCommitHash: String = try {
-    val stdout = java.io.ByteArrayOutputStream()
-    project.exec {
-        commandLine("git", "rev-parse", "--short", "HEAD")
-        standardOutput = stdout
-    }
-    stdout.toString().trim().ifBlank { "unknown" }
-} catch (e: Exception) {
+    val process = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+        .directory(rootDir)
+        .redirectErrorStream(true)
+        .start()
+    val text = process.inputStream.bufferedReader().readText().trim()
+    process.waitFor()
+    if (process.exitValue() == 0 && text.isNotBlank()) text else "unknown"
+} catch (_: Throwable) {
     "unknown"
 }
 
