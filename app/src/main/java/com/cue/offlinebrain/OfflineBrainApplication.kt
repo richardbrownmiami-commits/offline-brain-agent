@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.cue.offlinebrain.data.ActivityLog
 import com.cue.offlinebrain.data.AppLockLifecycle
 import com.cue.offlinebrain.data.BrainDatabase
 import com.cue.offlinebrain.data.BrainRepository
@@ -37,6 +38,7 @@ class OfflineBrainApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.initialize(this)
+        ActivityLog.init(this)
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         // Only the interrupted-restore path blocks startup; normal launches do not open Room here.
         if (EncryptedBackup.hasPendingRestoreJournal(this)) {

@@ -14,6 +14,19 @@ val releaseSigningPropertiesFile = file(
 val releaseSigningProperties = Properties().apply {
     if (releaseSigningPropertiesFile.isFile) releaseSigningPropertiesFile.inputStream().use { load(it) }
 }
+
+val gitCommitHash: String = try {
+    val process = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+        .directory(rootDir)
+        .redirectErrorStream(true)
+        .start()
+    val text = process.inputStream.bufferedReader().readText().trim()
+    process.waitFor()
+    if (process.exitValue() == 0 && text.isNotBlank()) text else "unknown"
+} catch (_: Throwable) {
+    "unknown"
+}
+
 val hasReleaseSigningProperties = releaseSigningPropertiesFile.isFile &&
     listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !releaseSigningProperties.getProperty(it).isNullOrBlank() }
 
@@ -30,6 +43,7 @@ android {
         versionName = "1.0.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("armeabi-v7a") }
+        buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitCommitHash\"")
     }
 
     signingConfigs {

@@ -75,7 +75,7 @@ import com.cue.offlinebrain.BuildConfig
 fun AboutHelpScreen(onBack: () -> Unit) {
     FeatureScaffold("About and help", onBack) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FeatureCard("Offline Brain Agent · ${BuildConfig.VERSION_NAME}") {
+            FeatureCard("Offline Brain Agent · ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT_HASH})") {
                 Text("This app matches requests to fixed on-device rules. It does not use a chat LLM. Some live lookups use the internet only when asked or when scheduled refresh is enabled.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
                 Text("All user records stay in the app's encrypted local database unless you export an encrypted backup.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
                 Text("For app help or to report a bug, use the Diagnostics page to copy or share a report.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)

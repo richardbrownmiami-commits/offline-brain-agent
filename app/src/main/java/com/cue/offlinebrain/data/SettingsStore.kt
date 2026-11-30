@@ -48,7 +48,8 @@ data class AppSettings(
     val selfCheckSeen: Boolean = false,
     val notificationAllowlist: String = "",
     val notificationBlocklist: String = "",
-    val notificationRetentionDays: Int = 30,
+    val notificationRetentionDays: Int = 0,
+    val activityLogRetentionDays: Int = 0,
     val clipboardHistoryEnabled: Boolean = false,
     val appLockEnabled: Boolean = false,
     val appLockTimeoutSeconds: Int = AppLockPolicy.DEFAULT_TIMEOUT_SECONDS,
@@ -101,6 +102,7 @@ class SettingsStore(private val context: Context) {
         val notificationAllowlist = stringPreferencesKey("notification_allowlist")
         val notificationBlocklist = stringPreferencesKey("notification_blocklist")
         val notificationRetentionDays = intPreferencesKey("notification_retention_days")
+        val activityLogRetentionDays = intPreferencesKey("activity_log_retention_days")
         val clipboardHistoryEnabled = booleanPreferencesKey("clipboard_history_enabled")
         val appLockEnabled = booleanPreferencesKey("app_lock_enabled")
         val appLockTimeoutSeconds = intPreferencesKey("app_lock_timeout_seconds")
@@ -144,7 +146,8 @@ class SettingsStore(private val context: Context) {
             selfCheckSeen = prefs[Keys.selfCheckSeen] ?: false,
             notificationAllowlist = prefs[Keys.notificationAllowlist].orEmpty(),
             notificationBlocklist = prefs[Keys.notificationBlocklist].orEmpty(),
-            notificationRetentionDays = (prefs[Keys.notificationRetentionDays] ?: 30).coerceIn(1, 365),
+            notificationRetentionDays = (prefs[Keys.notificationRetentionDays] ?: 0).coerceIn(0, 365),
+            activityLogRetentionDays = (prefs[Keys.activityLogRetentionDays] ?: 0).coerceIn(0, 365),
             clipboardHistoryEnabled = prefs[Keys.clipboardHistoryEnabled] ?: false,
             appLockEnabled = prefs[Keys.appLockEnabled] ?: false,
             appLockTimeoutSeconds = AppLockPolicy.normalizeTimeoutSeconds(prefs[Keys.appLockTimeoutSeconds] ?: AppLockPolicy.DEFAULT_TIMEOUT_SECONDS),
@@ -185,7 +188,8 @@ class SettingsStore(private val context: Context) {
             it[Keys.notificationBlocklist] = cleanPackageList(blocklist)
         }
     }
-    suspend fun setNotificationRetentionDays(value: Int) { context.brainSettings.edit { it[Keys.notificationRetentionDays] = value.coerceIn(1, 365) } }
+    suspend fun setNotificationRetentionDays(value: Int) { context.brainSettings.edit { it[Keys.notificationRetentionDays] = value.coerceIn(0, 365) } }
+    suspend fun setActivityLogRetentionDays(value: Int) { context.brainSettings.edit { it[Keys.activityLogRetentionDays] = value.coerceIn(0, 365) } }
     suspend fun setClipboardHistoryEnabled(value: Boolean) { context.brainSettings.edit { it[Keys.clipboardHistoryEnabled] = value } }
     suspend fun setAppLockEnabled(value: Boolean) {
         AppLockStateStore.setEnabled(context, value)
@@ -251,7 +255,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.autoSendVoiceTranscript] = payload.optBoolean("autoSendVoiceTranscript", false)
             prefs[Keys.notificationAllowlist] = cleanPackageList(payload.optString("notificationAllowlist"))
             prefs[Keys.notificationBlocklist] = cleanPackageList(payload.optString("notificationBlocklist"))
-            prefs[Keys.notificationRetentionDays] = payload.optInt("notificationRetentionDays", 30).coerceIn(1, 365)
+            prefs[Keys.notificationRetentionDays] = payload.optInt("notificationRetentionDays", 0).coerceIn(0, 365)
+            prefs[Keys.activityLogRetentionDays] = payload.optInt("activityLogRetentionDays", 0).coerceIn(0, 365)
             prefs[Keys.notificationCategoryOverrides] = payload.optString("notificationCategoryOverrides").lines().take(100).joinToString("\n")
             // Restored backups do not silently restart collection or a persistent listener service.
             prefs[Keys.notificationLiveCaptureEnabled] = false
@@ -283,7 +288,7 @@ class SettingsStore(private val context: Context) {
             .put("snoozeMinutes", p.snoozeMinutes).put("alarmSoundUri", p.alarmSoundUri)
             .put("useAdvancedVosk", p.useAdvancedVosk).put("voiceEngineMode", p.voiceEngineMode.name).put("autoSendVoiceTranscript", p.autoSendVoiceTranscript)
             .put("selfCheckSeen", p.selfCheckSeen).put("notificationAllowlist", p.notificationAllowlist)
-            .put("notificationBlocklist", p.notificationBlocklist).put("notificationRetentionDays", p.notificationRetentionDays)
+            .put("notificationBlocklist", p.notificationBlocklist).put("notificationRetentionDays", p.notificationRetentionDays).put("activityLogRetentionDays", p.activityLogRetentionDays)
             .put("clipboardHistoryEnabled", p.clipboardHistoryEnabled).put("appLockEnabled", p.appLockEnabled)
             .put("appLockTimeoutSeconds", p.appLockTimeoutSeconds).put("hideRecentsPreview", p.hideRecentsPreview)
             .put("autoBackupEnabled", p.autoBackupEnabled).put("backgroundRefreshEnabled", p.backgroundRefreshEnabled)
@@ -333,7 +338,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.selfCheckSeen] = payload.optBoolean("selfCheckSeen", false)
             prefs[Keys.notificationAllowlist] = cleanPackageList(payload.optString("notificationAllowlist"))
             prefs[Keys.notificationBlocklist] = cleanPackageList(payload.optString("notificationBlocklist"))
-            prefs[Keys.notificationRetentionDays] = payload.optInt("notificationRetentionDays", 30).coerceIn(1, 365)
+            prefs[Keys.notificationRetentionDays] = payload.optInt("notificationRetentionDays", 0).coerceIn(0, 365)
+            prefs[Keys.activityLogRetentionDays] = payload.optInt("activityLogRetentionDays", 0).coerceIn(0, 365)
             prefs[Keys.clipboardHistoryEnabled] = payload.optBoolean("clipboardHistoryEnabled", false)
             prefs[Keys.appLockEnabled] = lockEnabled
             prefs[Keys.appLockTimeoutSeconds] = lockTimeout

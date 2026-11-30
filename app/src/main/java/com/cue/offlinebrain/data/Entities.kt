@@ -1,6 +1,7 @@
 package com.cue.offlinebrain.data
 
 import androidx.room.ColumnInfo
+import androidx.room.DatabaseView
 import androidx.room.Entity
 import androidx.room.Fts4
 import androidx.room.Index
@@ -90,4 +91,153 @@ data class WorkerCacheEntity(
     @PrimaryKey val key: String,
     val content: String,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+
+@Entity(
+    tableName = "activity_events",
+    indices = [Index("time"), Index("source"), Index("status")]
+)
+data class ActivityEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val time: Long,
+    val activity: String,
+    val source: String,
+    val status: String,
+    val detail: String,
+    @ColumnInfo(defaultValue = "''") val packageName: String = "",
+    @ColumnInfo(defaultValue = "0") val isOngoing: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val isGap: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val gapStart: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val gapEnd: Long = 0L,
+    @ColumnInfo(defaultValue = "1") val isUnread: Boolean = true,
+    @ColumnInfo(defaultValue = "NULL") val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "phone_sms",
+    indices = [Index("date"), Index("address"), Index("name")]
+)
+data class PhoneSmsEntity(
+    @PrimaryKey val id: Long,
+    val address: String,
+    val name: String,
+    val body: String,
+    val date: Long,
+    val type: Int,
+    @ColumnInfo(defaultValue = "0") val isUnread: Boolean = false,
+    @ColumnInfo(defaultValue = "NULL") val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "phone_calls",
+    indices = [Index("date"), Index("number"), Index("name")]
+)
+data class PhoneCallEntity(
+    @PrimaryKey val id: Long,
+    val number: String,
+    val name: String,
+    val date: Long,
+    val type: Int,
+    val duration: Long,
+    @ColumnInfo(defaultValue = "0") val isUnread: Boolean = false,
+    @ColumnInfo(defaultValue = "NULL") val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "event_values",
+    indices = [
+        Index(value = ["dataset", "column", "value"], unique = true),
+        Index("value")
+    ]
+)
+data class EventValueEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dataset: String,
+    @ColumnInfo(name = "column") val column: String,
+    val value: String,
+    @ColumnInfo(defaultValue = "1") val count: Int = 1,
+    @ColumnInfo(defaultValue = "0") val lastSeen: Long = 0L
+)
+
+@Entity(
+    tableName = "alias_map",
+    indices = [
+        Index(value = ["alias", "category"], unique = true)
+    ]
+)
+data class AliasMapEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val alias: String,
+    val canonical: String,
+    val category: String
+)
+
+@DatabaseView(
+    viewName = "events",
+    value = """
+        SELECT
+            postedAt AS time,
+            packageName AS app,
+            category AS source,
+            text AS data,
+            title AS sender
+        FROM notifications
+        WHERE deletedAt IS NULL
+        UNION ALL
+        SELECT
+            date AS time,
+            'Messages' AS app,
+            'Messages/SMS' AS source,
+            body AS data,
+            name AS sender
+        FROM phone_sms
+        WHERE deletedAt IS NULL
+        UNION ALL
+        SELECT
+            date AS time,
+            'Phone' AS app,
+            'Calls' AS source,
+            CASE WHEN duration > 0 THEN 'Duration: ' || duration || 's' ELSE 'Missed call' END AS data,
+            name AS sender
+        FROM phone_calls
+        WHERE deletedAt IS NULL
+        UNION ALL
+        SELECT
+            time AS time,
+            CASE WHEN packageName != '' THEN packageName ELSE 'Offline Brain' END AS app,
+            source AS source,
+            detail AS data,
+            activity AS sender
+        FROM activity_events
+        WHERE deletedAt IS NULL
+    """
+)
+data class EventView(
+    val time: Long,
+    val app: String,
+    val source: String,
+    val data: String,
+    val sender: String
+)
+
+@DatabaseView(
+    viewName = "app_activity",
+    value = """
+        SELECT
+            time AS time,
+            activity AS activity,
+            source AS source,
+            status AS status,
+            detail AS detail
+        FROM activity_events
+        WHERE deletedAt IS NULL
+    """
+)
+data class AppActivityView(
+    val time: Long,
+    val activity: String,
+    val source: String,
+    val status: String,
+    val detail: String
 )

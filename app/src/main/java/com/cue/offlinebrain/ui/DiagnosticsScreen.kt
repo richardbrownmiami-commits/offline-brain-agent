@@ -1,5 +1,7 @@
 package com.cue.offlinebrain.ui
 
+import com.cue.offlinebrain.BuildConfig
+
 import com.cue.offlinebrain.AppBackground
 import com.cue.offlinebrain.SurfaceDark
 import com.cue.offlinebrain.Muted
@@ -274,6 +276,7 @@ internal fun DiagnosticsScreen(feature: DiagnosticsViewModel, onBack: () -> Unit
                     val version = "${info.versionName ?: "unknown"} (${info.longVersionCode})"
                     buildString {
                         appendLine("Offline Brain Agent · Full diagnostic report")
+                        appendLine("Commit: ${BuildConfig.GIT_COMMIT_HASH}")
                         appendLine("Generated: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}")
                         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
                         appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")

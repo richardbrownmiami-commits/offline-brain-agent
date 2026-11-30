@@ -796,6 +796,70 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { CrashLog.record("NOTIFICATIONS", "soft-delete undo failed", it); _toast.value = "Could not undo deletion." }
         }
     }
+
+    fun markCategoryNotificationsRead(category: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.database.dao().markCategoryNotificationsRead(category) }
+                .onSuccess { _toast.value = "Saved $category notifications marked as read." }
+                .onFailure { _toast.value = "Notifications could not be updated." }
+        }
+    }
+
+    fun markCategoryNotificationsUnread(category: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.database.dao().markCategoryNotificationsUnread(category) }
+                .onSuccess { _toast.value = "Saved $category notifications marked as unread." }
+                .onFailure { _toast.value = "Notifications could not be updated." }
+        }
+    }
+
+    fun clearReadNotifications() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val ids = app.database.dao().readNotificationIds()
+                if (ids.isEmpty()) {
+                    _toast.value = "No read notifications to clear."
+                    return@launch
+                }
+                softDeleteNotifications(ids)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                CrashLog.record("NOTIFICATIONS", "clear read notifications failed", error)
+                _toast.value = "Could not clear read notifications."
+            }
+        }
+    }
+
+    fun compactDatabase(onFinished: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                app.database.openHelper.writableDatabase.execSQL("PRAGMA wal_checkpoint(FULL)")
+                app.database.openHelper.writableDatabase.execSQL("VACUUM")
+                withContext(Dispatchers.Main) {
+                    _toast.value = "Database compacted successfully."
+                    onFinished(true, "Database compacted successfully.")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                CrashLog.record("DATABASE", "compact database VACUUM failed", error)
+                withContext(Dispatchers.Main) {
+                    _toast.value = "Could not compact database: ${error.message ?: error.javaClass.simpleName}"
+                    onFinished(false, error.message ?: error.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    fun setNotificationRetentionDays(days: Int) {
+        setting { setNotificationRetentionDays(days) }
+    }
+
+    fun setActivityLogRetentionDays(days: Int) {
+        setting { setActivityLogRetentionDays(days) }
+    }
+
     fun clearNotificationCategory(category: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.database.dao().clearNotificationCategory(category) }

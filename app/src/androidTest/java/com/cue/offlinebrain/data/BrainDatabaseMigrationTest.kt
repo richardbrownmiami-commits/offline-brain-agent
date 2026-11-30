@@ -76,4 +76,31 @@ class BrainDatabaseMigrationTest {
                 "VALUES ($id, '$packageName', 'title-$id', 'body-$id', 1234, 'key-$id', 'hash-$id', '$category', 0, '', ${if (id % 2L == 0L) 1 else 0})"
         )
     }
+
+    @Test fun version5MigratesToVersion6WithNewTablesAndViews() {
+        val name = "brain-migration-5-6"
+        helper.createDatabase(name, 5).apply {
+            execSQL("INSERT INTO messages (id, role, text, timestamp, replyJson) VALUES (1, 'assistant', 'migrated message', 1234, NULL)")
+            execSQL("INSERT INTO notifications (id, packageName, title, text, postedAt, dedupeKey, textHash, category, isOngoing, groupName, isUnread, readAt, deletedAt) " +
+                    "VALUES (1, 'com.whatsapp', 'Alice', 'Hello', 5000, 'k1', 'h1', 'Chat', 0, '', 1, NULL, NULL)")
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(name, 6, true, BrainDatabase.MIGRATION_5_6)
+        migrated.query("SELECT id, text FROM messages WHERE id = 1").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("migrated message", cursor.getString(1))
+        }
+        migrated.query("SELECT id, isUnread FROM notifications WHERE id = 1").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(1))
+        }
+        migrated.execSQL("INSERT INTO activity_events (time, activity, source, status, detail, packageName, isOngoing, isGap, gapStart, gapEnd) VALUES (6000, 'test', 'sys', 'ok', 'info', 'com.app', 0, 0, 0, 0)")
+        migrated.query("SELECT activity FROM activity_events WHERE time = 6000").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("test", cursor.getString(0))
+        }
+        migrated.close()
+    }
+
 }

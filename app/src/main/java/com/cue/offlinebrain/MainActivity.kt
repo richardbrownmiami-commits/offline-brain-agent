@@ -195,6 +195,7 @@ import com.cue.offlinebrain.ui.VoiceSettingsScreen
 import com.cue.offlinebrain.ui.OnlineSettingsScreen
 import com.cue.offlinebrain.ui.PermissionsSettingsScreen
 import com.cue.offlinebrain.ui.AboutHelpScreen
+import com.cue.offlinebrain.ui.StorageScreen
 import com.cue.offlinebrain.notifications.NotificationAccessState
 import com.cue.offlinebrain.overlay.FloatingAssistantOverlayService
 import java.text.DateFormat
@@ -440,6 +441,7 @@ private fun OfflineBrainApp(
                         "online" -> OnlineSettingsScreen(vm, settings) { nav.popBackStack() }
                         "backup" -> PrivacyScreen(securityFeature, settings, { nav.popBackStack() }, section = "backup")
                         "permissions" -> PermissionsSettingsScreen(vm) { nav.popBackStack() }
+                        "storage" -> StorageScreen(vm, settings) { nav.popBackStack() }
                         else -> AboutHelpScreen { nav.popBackStack() }
                     }
                 }

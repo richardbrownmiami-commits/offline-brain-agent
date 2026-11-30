@@ -12,7 +12,7 @@ object NotificationSavePath {
         nowMillis: Long = System.currentTimeMillis()
     ): Long {
         val insertedId = dao.saveNotification(row)
-        retentionDays?.let { days ->
+        retentionDays?.takeIf { it > 0 }?.let { days ->
             val retention = days.coerceIn(1, 365).toLong()
             val cutoff = nowMillis - retention * MILLIS_PER_DAY
             dao.deleteNotificationsBefore(cutoff)
