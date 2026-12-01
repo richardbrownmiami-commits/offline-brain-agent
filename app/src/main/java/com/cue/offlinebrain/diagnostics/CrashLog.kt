@@ -10,7 +10,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Small bounded log for app/system failures. Chat contents, credentials, and API headers are never written here. */
+/** Bounded log for unhandled crashes and stack traces only. Operational events live in ActivityLog. */
 object CrashLog {
     private const val TAG = "OfflineBrain"
     private const val MAX_BYTES = 512 * 1024L
@@ -25,17 +25,20 @@ object CrashLog {
             record("UNCAUGHT", "thread=${thread.name}", error)
             runCatching { previous?.uncaughtException(thread, error) }
         }
-        record("APP", "diagnostic logger ready")
     }
 
     fun record(stage: String, message: String, error: Throwable? = null) {
         val safeStage = stage.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(32)
+        if (error == null) {
+            Log.i(TAG, "$safeStage: $message")
+            return // CrashLog keeps stack traces only; operational events are tracked in ActivityLog
+        }
         val line = buildString {
             append(timestamp()).append(' ').append(safeStage).append(' ').append(message.take(500))
-            if (error != null) append("\n").append(error.stackTraceToString().take(16000))
+            append("\n").append(error.stackTraceToString().take(16000))
             append('\n')
         }
-        if (error == null) Log.i(TAG, "$safeStage: $message") else Log.e(TAG, "$safeStage: $message", error)
+        Log.e(TAG, "$safeStage: $message", error)
         val ctx = appContext ?: return
         runCatching {
             synchronized(lock) {

@@ -173,24 +173,39 @@ data class AliasMapEntity(
     val category: String
 )
 
+
+@Fts4
+@Entity(tableName = "events_fts")
+data class EventFtsEntity(
+    @PrimaryKey @ColumnInfo(name = "rowid") val rowId: Int = 0,
+    val data: String = "",
+    val detail: String = ""
+)
+
 @DatabaseView(
     viewName = "events",
     value = """
         SELECT
             postedAt AS time,
-            packageName AS app,
+            COALESCE((SELECT canonical FROM alias_map WHERE category = 'app' AND alias = notifications.packageName LIMIT 1), notifications.packageName) AS app,
             category AS source,
             text AS data,
             title AS sender
         FROM notifications
         WHERE deletedAt IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM phone_sms
+              WHERE phone_sms.deletedAt IS NULL
+                AND abs(phone_sms.date - notifications.postedAt) <= 120000
+                AND phone_sms.body = notifications.text
+          )
         UNION ALL
         SELECT
             date AS time,
             'Messages' AS app,
             'Messages/SMS' AS source,
             body AS data,
-            name AS sender
+            CASE WHEN name IS NOT NULL AND name != '' THEN name ELSE address END AS sender
         FROM phone_sms
         WHERE deletedAt IS NULL
         UNION ALL
@@ -198,19 +213,23 @@ data class AliasMapEntity(
             date AS time,
             'Phone' AS app,
             'Calls' AS source,
-            CASE WHEN duration > 0 THEN 'Duration: ' || duration || 's' ELSE 'Missed call' END AS data,
-            name AS sender
+            CASE WHEN duration > 0 THEN 'duration=' || duration || 's' ELSE type END AS data,
+            CASE WHEN name IS NOT NULL AND name != '' THEN name ELSE number END AS sender
         FROM phone_calls
         WHERE deletedAt IS NULL
         UNION ALL
         SELECT
             time AS time,
-            CASE WHEN packageName != '' THEN packageName ELSE 'Offline Brain' END AS app,
+            CASE
+                WHEN packageName IS NOT NULL AND packageName != '' THEN
+                    COALESCE((SELECT canonical FROM alias_map WHERE category = 'app' AND alias = activity_events.packageName LIMIT 1), packageName)
+                ELSE 'Offline Brain'
+            END AS app,
             source AS source,
             detail AS data,
             activity AS sender
         FROM activity_events
-        WHERE deletedAt IS NULL
+        WHERE deletedAt IS NULL AND source IN ('Alarm', 'Voice', 'Command')
     """
 )
 data class EventView(

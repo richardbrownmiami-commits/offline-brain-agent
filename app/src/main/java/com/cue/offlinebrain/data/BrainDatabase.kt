@@ -15,7 +15,7 @@ import java.security.SecureRandom
     entities = [
         MessageEntity::class, AlarmEntity::class, NoteEntity::class, NotificationEntity::class, FaqEntity::class,
         AutomationRuleEntity::class, MacroEntity::class, ClipboardEntryEntity::class, WorkerCacheEntity::class,
-        ActivityEventEntity::class, PhoneSmsEntity::class, PhoneCallEntity::class, EventValueEntity::class, AliasMapEntity::class
+        ActivityEventEntity::class, PhoneSmsEntity::class, PhoneCallEntity::class, EventValueEntity::class, AliasMapEntity::class, EventFtsEntity::class
     ],
     views = [
         EventView::class,
@@ -151,23 +151,93 @@ abstract class BrainDatabase : RoomDatabase() {
                 """.trimIndent())
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_alias_map_alias_category` ON `alias_map` (`alias`, `category`)")
 
+                db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS `events_fts` USING FTS4(`data` TEXT NOT NULL, `detail` TEXT NOT NULL)")
+
+                db.execSQL("""
+                    CREATE TRIGGER IF NOT EXISTS `trg_notifications_fts_insert` AFTER INSERT ON `notifications`
+                    BEGIN
+                        INSERT INTO `events_fts` (rowid, data, detail) VALUES (new.id, new.text, new.title);
+                    END;
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TRIGGER IF NOT EXISTS `trg_notifications_fts_delete` AFTER DELETE ON `notifications`
+                    BEGIN
+                        DELETE FROM `events_fts` WHERE rowid = old.id;
+                    END;
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TRIGGER IF NOT EXISTS `trg_notifications_event_values_insert` AFTER INSERT ON `notifications`
+                    BEGIN
+                        INSERT INTO `event_values` (`dataset`, `column`, `value`, `count`, `lastSeen`)
+                        VALUES ('events', 'source', new.category, 1, new.postedAt)
+                        ON CONFLICT(`dataset`, `column`, `value`) DO UPDATE SET `count` = `count` + 1, `lastSeen` = new.postedAt;
+
+                        INSERT INTO `event_values` (`dataset`, `column`, `value`, `count`, `lastSeen`)
+                        VALUES ('events', 'app', new.packageName, 1, new.postedAt)
+                        ON CONFLICT(`dataset`, `column`, `value`) DO UPDATE SET `count` = `count` + 1, `lastSeen` = new.postedAt;
+
+                        INSERT INTO `event_values` (`dataset`, `column`, `value`, `count`, `lastSeen`)
+                        VALUES ('events', 'sender', new.title, 1, new.postedAt)
+                        ON CONFLICT(`dataset`, `column`, `value`) DO UPDATE SET `count` = `count` + 1, `lastSeen` = new.postedAt;
+                    END;
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TRIGGER IF NOT EXISTS `trg_activity_events_event_values_insert` AFTER INSERT ON `activity_events`
+                    BEGIN
+                        INSERT INTO `event_values` (`dataset`, `column`, `value`, `count`, `lastSeen`)
+                        VALUES ('app_activity', 'activity', new.activity, 1, new.time)
+                        ON CONFLICT(`dataset`, `column`, `value`) DO UPDATE SET `count` = `count` + 1, `lastSeen` = new.time;
+
+                        INSERT INTO `event_values` (`dataset`, `column`, `value`, `count`, `lastSeen`)
+                        VALUES ('app_activity', 'source', new.source, 1, new.time)
+                        ON CONFLICT(`dataset`, `column`, `value`) DO UPDATE SET `count` = `count` + 1, `lastSeen` = new.time;
+
+                        INSERT INTO `event_values` (`dataset`, `column`, `value`, `count`, `lastSeen`)
+                        VALUES ('app_activity', 'status', new.status, 1, new.time)
+                        ON CONFLICT(`dataset`, `column`, `value`) DO UPDATE SET `count` = `count` + 1, `lastSeen` = new.time;
+                    END;
+                """.trimIndent())
+
+                db.execSQL("""
+                    INSERT OR IGNORE INTO `alias_map` (`alias`, `canonical`, `category`) VALUES
+                    ('texts', 'Messages/SMS', 'source'),
+                    ('text', 'Messages/SMS', 'source'),
+                    ('sms', 'Messages/SMS', 'source'),
+                    ('calls', 'Calls', 'source'),
+                    ('call', 'Calls', 'source'),
+                    ('missed', 'Calls', 'source'),
+                    ('whatsapp', 'com.whatsapp', 'app'),
+                    ('telegram', 'org.telegram.messenger', 'app'),
+                    ('messages', 'com.google.android.apps.messages', 'app'),
+                    ('gmail', 'com.google.android.gm', 'app');
+                """.trimIndent())
+
                 db.execSQL("""
                     CREATE VIEW IF NOT EXISTS `events` AS
                     SELECT
                         postedAt AS time,
-                        packageName AS app,
+                        COALESCE((SELECT canonical FROM alias_map WHERE category = 'app' AND alias = notifications.packageName LIMIT 1), notifications.packageName) AS app,
                         category AS source,
                         text AS data,
                         title AS sender
                     FROM notifications
                     WHERE deletedAt IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM phone_sms
+                          WHERE phone_sms.deletedAt IS NULL
+                            AND abs(phone_sms.date - notifications.postedAt) <= 120000
+                            AND phone_sms.body = notifications.text
+                      )
                     UNION ALL
                     SELECT
                         date AS time,
                         'Messages' AS app,
                         'Messages/SMS' AS source,
                         body AS data,
-                        name AS sender
+                        CASE WHEN name IS NOT NULL AND name != '' THEN name ELSE address END AS sender
                     FROM phone_sms
                     WHERE deletedAt IS NULL
                     UNION ALL
@@ -175,19 +245,23 @@ abstract class BrainDatabase : RoomDatabase() {
                         date AS time,
                         'Phone' AS app,
                         'Calls' AS source,
-                        CASE WHEN duration > 0 THEN 'Duration: ' || duration || 's' ELSE 'Missed call' END AS data,
-                        name AS sender
+                        CASE WHEN duration > 0 THEN 'duration=' || duration || 's' ELSE type END AS data,
+                        CASE WHEN name IS NOT NULL AND name != '' THEN name ELSE number END AS sender
                     FROM phone_calls
                     WHERE deletedAt IS NULL
                     UNION ALL
                     SELECT
                         time AS time,
-                        CASE WHEN packageName != '' THEN packageName ELSE 'Offline Brain' END AS app,
+                        CASE
+                            WHEN packageName IS NOT NULL AND packageName != '' THEN
+                                COALESCE((SELECT canonical FROM alias_map WHERE category = 'app' AND alias = activity_events.packageName LIMIT 1), packageName)
+                            ELSE 'Offline Brain'
+                        END AS app,
                         source AS source,
                         detail AS data,
                         activity AS sender
                     FROM activity_events
-                    WHERE deletedAt IS NULL
+                    WHERE deletedAt IS NULL AND source IN ('Alarm', 'Voice', 'Command')
                 """.trimIndent())
 
                 db.execSQL("""

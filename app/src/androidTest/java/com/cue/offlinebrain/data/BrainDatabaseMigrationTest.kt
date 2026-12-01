@@ -95,11 +95,34 @@ class BrainDatabaseMigrationTest {
             assertTrue(cursor.moveToFirst())
             assertEquals(1, cursor.getInt(1))
         }
-        migrated.execSQL("INSERT INTO activity_events (time, activity, source, status, detail, packageName, isOngoing, isGap, gapStart, gapEnd) VALUES (6000, 'test', 'sys', 'ok', 'info', 'com.app', 0, 0, 0, 0)")
+        migrated.execSQL("INSERT INTO activity_events (time, activity, source, status, detail, packageName, isOngoing, isGap, gapStart, gapEnd) VALUES (6000, 'test', 'Alarm', 'ok', 'info', 'com.app', 0, 0, 0, 0)")
         migrated.query("SELECT activity FROM activity_events WHERE time = 6000").use { cursor ->
             assertTrue(cursor.moveToFirst())
             assertEquals("test", cursor.getString(0))
         }
+
+        // Test FTS search on migrated notifications
+        migrated.execSQL("INSERT INTO notifications (id, packageName, title, text, postedAt, dedupeKey, textHash, category, isOngoing, groupName, isUnread, readAt, deletedAt) " +
+                "VALUES (2, 'com.whatsapp', 'Bob', 'FTS query target body', 7000, 'k2', 'h2', 'Chat', 0, '', 1, NULL, NULL)")
+        migrated.query("SELECT rowid FROM events_fts WHERE events_fts MATCH 'target'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(2L, cursor.getLong(0))
+        }
+
+        // Test event_values triggers
+        migrated.query("SELECT count FROM event_values WHERE dataset = 'events' AND column = 'sender' AND value = 'Bob'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+
+        // Test events view
+        migrated.query("SELECT app, source, sender FROM events WHERE time = 7000").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("com.whatsapp", cursor.getString(0))
+            assertEquals("Chat", cursor.getString(1))
+            assertEquals("Bob", cursor.getString(2))
+        }
+
         migrated.close()
     }
 

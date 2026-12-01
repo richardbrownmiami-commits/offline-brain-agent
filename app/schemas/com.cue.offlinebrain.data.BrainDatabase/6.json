@@ -925,6 +925,42 @@
           }
         ],
         "foreignKeys": []
+      },
+      {
+        "tableName": "events_fts",
+        "createSql": "CREATE VIRTUAL TABLE IF NOT EXISTS `${TABLE_NAME}` USING FTS4(`data` TEXT NOT NULL, `detail` TEXT NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "data",
+            "columnName": "data",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "detail",
+            "columnName": "detail",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "rowid"
+          ]
+        },
+        "ftsVersion": "FTS4",
+        "ftsOptions": {
+          "tokenizer": "simple",
+          "tokenizerArgs": [],
+          "contentTable": "",
+          "languageIdColumnName": "",
+          "matchInfo": "FTS4",
+          "notIndexedColumns": [],
+          "prefixSizes": [],
+          "preferredOrder": "ASC"
+        },
+        "contentSyncTriggers": []
       }
     ],
     "setupQueries": [
@@ -934,7 +970,7 @@
     "views": [
       {
         "viewName": "events",
-        "createSql": "CREATE VIEW `${VIEW_NAME}` AS SELECT postedAt AS time, packageName AS app, category AS source, text AS data, title AS sender FROM notifications WHERE deletedAt IS NULL UNION ALL SELECT date AS time, 'Messages' AS app, 'Messages/SMS' AS source, body AS data, name AS sender FROM phone_sms WHERE deletedAt IS NULL UNION ALL SELECT date AS time, 'Phone' AS app, 'Calls' AS source, CASE WHEN duration > 0 THEN 'Duration: ' || duration || 's' ELSE 'Missed call' END AS data, name AS sender FROM phone_calls WHERE deletedAt IS NULL UNION ALL SELECT time AS time, CASE WHEN packageName != '' THEN packageName ELSE 'Offline Brain' END AS app, source AS source, detail AS data, activity AS sender FROM activity_events WHERE deletedAt IS NULL"
+        "createSql": "CREATE VIEW `${VIEW_NAME}` AS SELECT postedAt AS time, COALESCE((SELECT canonical FROM alias_map WHERE category = 'app' AND alias = notifications.packageName LIMIT 1), notifications.packageName) AS app, category AS source, text AS data, title AS sender FROM notifications WHERE deletedAt IS NULL AND NOT EXISTS ( SELECT 1 FROM phone_sms WHERE phone_sms.deletedAt IS NULL AND abs(phone_sms.date - notifications.postedAt) <= 120000 AND phone_sms.body = notifications.text ) UNION ALL SELECT date AS time, 'Messages' AS app, 'Messages/SMS' AS source, body AS data, CASE WHEN name IS NOT NULL AND name != '' THEN name ELSE address END AS sender FROM phone_sms WHERE deletedAt IS NULL UNION ALL SELECT date AS time, 'Phone' AS app, 'Calls' AS source, CASE WHEN duration > 0 THEN 'duration=' || duration || 's' ELSE type END AS data, CASE WHEN name IS NOT NULL AND name != '' THEN name ELSE number END AS sender FROM phone_calls WHERE deletedAt IS NULL UNION ALL SELECT time AS time, CASE WHEN packageName IS NOT NULL AND packageName != '' THEN COALESCE((SELECT canonical FROM alias_map WHERE category = 'app' AND alias = activity_events.packageName LIMIT 1), packageName) ELSE 'Offline Brain' END AS app, source AS source, detail AS data, activity AS sender FROM activity_events WHERE deletedAt IS NULL AND source IN ('Alarm', 'Voice', 'Command')"
       },
       {
         "viewName": "app_activity",
