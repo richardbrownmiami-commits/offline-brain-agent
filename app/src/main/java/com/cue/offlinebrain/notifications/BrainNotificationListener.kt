@@ -11,6 +11,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import com.cue.offlinebrain.diagnostics.CrashLog
+import com.cue.offlinebrain.data.ActivityLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,11 @@ object NotificationAccessState {
         connected = true
         bindingMachine.connected(SystemClock.elapsedRealtime())
         val now = System.currentTimeMillis()
+        val lastDisconnected = lastDisconnectedAt(context)
+        if (lastDisconnected in 1 until now) {
+            ActivityLog.logGap(lastDisconnected, now, "listener_offline")
+        }
+        ActivityLog.log("listener_connected", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_OK, "Notification listener connected")
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong("listener_connected_at", now).apply()
         publish(context)
@@ -80,6 +86,9 @@ object NotificationAccessState {
     internal fun onDisconnected(context: Context) {
         connected = false
         val now = System.currentTimeMillis()
+        val lastConnected = lastConnectedAt(context)
+        val uptimeStr = if (lastConnected in 1 until now) " after ${now - lastConnected}ms uptime" else ""
+        ActivityLog.log("listener_disconnected", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_WARNING, "Notification listener disconnected$uptimeStr")
         val current = bindingMachine.snapshot()
         if (current.state != NotificationBindingMachine.State.UNBOUND) {
             bindingMachine.unbound(SystemClock.elapsedRealtime(), NotificationBindingMachine.UnbindReason.DISCONNECTED)

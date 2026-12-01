@@ -199,6 +199,29 @@ interface BrainDao {
     // Events view query
     @Query("SELECT * FROM events ORDER BY time DESC LIMIT 200") suspend fun recentEvents(): List<EventView>
     @Query("SELECT * FROM app_activity ORDER BY time DESC LIMIT 200") suspend fun recentAppActivity(): List<AppActivityView>
+
+    // Capture gaps
+    @Query("SELECT COUNT(*) FROM activity_events WHERE isGap = 1 AND deletedAt IS NULL AND ((gapStart <= :end AND gapEnd >= :start) OR (time >= :start AND time <= :end))")
+    suspend fun countCaptureGaps(start: Long, end: Long): Int
+
+    // Upsert event value
+    @Query("""
+        INSERT INTO event_values (dataset, `column`, value, count, lastSeen)
+        VALUES (:dataset, :column, :value, 1, :time)
+        ON CONFLICT(dataset, `column`, value) DO UPDATE SET count = count + 1, lastSeen = :time
+    """)
+    suspend fun upsertEventValue(dataset: String, column: String, value: String, time: Long)
+
+    // Events FTS
+    @Query("SELECT rowid FROM events_fts WHERE events_fts MATCH :query LIMIT :limit")
+    suspend fun searchEventsFts(query: String, limit: Int = 200): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEventFts(entry: EventFtsEntity)
+
+    @Query("DELETE FROM events_fts WHERE rowid = :rowId")
+    suspend fun deleteEventFts(rowId: Long)
+
 }
 
 

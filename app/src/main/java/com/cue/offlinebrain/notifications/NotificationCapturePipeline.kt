@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.cue.offlinebrain.OfflineBrainApplication
 import com.cue.offlinebrain.data.AppSettings
 import com.cue.offlinebrain.data.NotificationEntity
+import com.cue.offlinebrain.data.EventValueIndexer
 import com.cue.offlinebrain.data.BrainReply
 import com.cue.offlinebrain.data.BrainReplyCodec
 import com.cue.offlinebrain.data.MessageEntity
@@ -358,24 +359,26 @@ object NotificationCapturePipeline {
                 )
                 val action = notification.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true && it.actionIntent != null }
                 val groupName = extracted.groupName.ifBlank { if (isGroupSummary) sbn.groupKey.orEmpty() else "" }
+                val notificationToSave = NotificationEntity(
+                    packageName = pkg,
+                    title = NotificationTextExtractor.safeTake(title, NotificationTextExtractor.TITLE_LIMIT),
+                    text = NotificationTextExtractor.safeTake(body, NotificationTextExtractor.TEXT_LIMIT),
+                    postedAt = sbn.postTime,
+                    dedupeKey = key,
+                    textHash = textHash,
+                    category = resolvedCategory,
+                    isOngoing = ongoing,
+                    groupName = NotificationTextExtractor.safeTake(groupName, NotificationTextExtractor.SENDER_LIMIT)
+                )
                 val insertedId = NotificationSavePath.save(
                     app.database.dao(),
-                    NotificationEntity(
-                        packageName = pkg,
-                        title = NotificationTextExtractor.safeTake(title, NotificationTextExtractor.TITLE_LIMIT),
-                        text = NotificationTextExtractor.safeTake(body, NotificationTextExtractor.TEXT_LIMIT),
-                        postedAt = sbn.postTime,
-                        dedupeKey = key,
-                        textHash = textHash,
-                        category = resolvedCategory,
-                        isOngoing = ongoing,
-                        groupName = NotificationTextExtractor.safeTake(groupName, NotificationTextExtractor.SENDER_LIMIT)
-                    ),
+                    notificationToSave,
                     settings.notificationRetentionDays
                 )
                 val inserted = insertedId > 0L
                 val reason = NotificationCapturePolicy.reasonForStoreResult(inserted)
                 if (inserted) {
+                    EventValueIndexer.indexNotification(app.database.dao(), context, notificationToSave)
                     if (ongoing) NotificationRuntimeGuards.ongoing.markSaved(key, limiterNow)
                     context.getSharedPreferences("notification_capture_state", Context.MODE_PRIVATE).edit()
                         .putLong("last_saved_at", System.currentTimeMillis()).apply()
