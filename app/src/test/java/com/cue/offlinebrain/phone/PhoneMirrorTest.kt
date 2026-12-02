@@ -87,11 +87,11 @@ class PhoneMirrorTest {
         val telegramPkg = "org.telegram.messenger"
         val smsPkg = "com.google.android.apps.messaging"
 
-        val smsCategory = NotificationCategory.MESSAGES_SMS.label
-        val chatCategory = NotificationCategory.CHAT.label
+        val smsCategory = "Messages/SMS"
+        val chatCategory = "Chat"
 
         // SMS notification qualifies for SMS deduplication check
-        val isSmsCandidate = (smsPkg.contains("messaging") || smsPkg.contains("mms") || smsCategory == NotificationCategory.MESSAGES_SMS.label) &&
+        val isSmsCandidate = (smsPkg.contains("messaging") || smsPkg.contains("mms") || smsCategory == "Messages/SMS") &&
             !whatsappPkg.equals(smsPkg) && !telegramPkg.equals(smsPkg)
         assertTrue(isSmsCandidate)
 
@@ -103,7 +103,7 @@ class PhoneMirrorTest {
 
     @Test
     fun bodyMaskingHidesBodyUnlessExplicitReadRequested() {
-        val app = NotificationCategory.MESSAGES_SMS.label
+        val app = "Messages/SMS"
         val sender = "Rahul"
         val body = "Your bank OTP is 738291"
 
