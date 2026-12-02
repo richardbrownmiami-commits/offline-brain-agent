@@ -47,7 +47,7 @@ object NotificationQueryParser {
     )
     private val actionWords = mapOf(
         Action.SHOW to setOf("show", "display", "see", "find", "check"),
-        Action.READ to setOf("read", "play"),
+        Action.READ to setOf("read", "play", "give"),
         Action.TELL to setOf("tell", "explain", "summarize", "describe"),
         Action.LIST to setOf("list", "enumerate"),
         Action.WHAT_IN to setOf("what", "in"),

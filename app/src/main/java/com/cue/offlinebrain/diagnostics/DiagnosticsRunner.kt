@@ -97,6 +97,7 @@ class DiagnosticsRunner(context: Context) {
         val checks: List<Pair<String, suspend () -> String>> = listOf(
             "Chat input presence and focus" to { "UNTESTED — the instrumented Compose test checks the chat input tag and click action; this app-level runner cannot inspect the currently visible Compose tree." },
             "Encrypted database and notification search" to { notificationDatabase() },
+            "Phone mirror (SMS and Calls) sync status" to { phoneMirrorStatus() },
             "Notification pipeline status" to { notificationPipelineStatus() },
             "Notification test capture and real processor" to { notificationPipelineRoundTrip() },
             "Notification query phrase suite" to { notificationQueryPhraseSuite() },
@@ -496,7 +497,7 @@ class DiagnosticsRunner(context: Context) {
     }
 
     private suspend fun workerStates(): String = withContext(Dispatchers.IO) {
-        val names = listOf(FeatureWorkScheduler.REFRESH_NAME, FeatureWorkScheduler.BACKUP_NAME, FeatureWorkScheduler.LISTENER_HEALTH_NAME, "local-privacy-retention-cleanup")
+        val names = listOf(FeatureWorkScheduler.REFRESH_NAME, FeatureWorkScheduler.BACKUP_NAME, FeatureWorkScheduler.LISTENER_HEALTH_NAME, "local-privacy-retention-cleanup", FeatureWorkScheduler.PHONE_SYNC_NAME)
         val prefs = appContext.getSharedPreferences("feature_work_status", Context.MODE_PRIVATE)
         val manager = WorkManager.getInstance(appContext)
         val lines = names.map { name ->

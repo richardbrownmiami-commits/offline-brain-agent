@@ -261,6 +261,7 @@ class MainActivity : FragmentActivity() {
             val app = application as OfflineBrainApplication
             val prefs = app.settings.settings.first()
             NotificationAccessState.appResumed(this@MainActivity, requestBinding = prefs.notificationLiveCaptureEnabled)
+            com.cue.offlinebrain.phone.PhoneMirrorManager.onAppOpen(this@MainActivity)
         }
         brainViewModel.refreshAccessibilityStatus()
         com.cue.offlinebrain.data.AppLockLifecycle.noteActivityResumed()

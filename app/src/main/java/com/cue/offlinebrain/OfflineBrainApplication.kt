@@ -58,6 +58,8 @@ class OfflineBrainApplication : Application() {
                     val current = settings.settings.first()
                     FeatureWorkScheduler.configure(this@OfflineBrainApplication, current.backgroundRefreshEnabled, current.autoBackupEnabled)
                     FeatureWorkScheduler.configureNotificationListenerWatch(this@OfflineBrainApplication, current.notificationKeepAliveEnabled)
+                    FeatureWorkScheduler.configurePhoneSync(this@OfflineBrainApplication)
+                    com.cue.offlinebrain.phone.PhoneMirrorManager.init(this@OfflineBrainApplication)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {

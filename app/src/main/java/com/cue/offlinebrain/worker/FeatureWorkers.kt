@@ -76,6 +76,17 @@ object FeatureWorkScheduler {
         CrashLog.record("WORK", "user-enabled periodic refresh and backup schedule updated")
     }
 
+    const val PHONE_SYNC_NAME = "phone-mirror-periodic-sync"
+
+    fun configurePhoneSync(context: Context) {
+        val manager = WorkManager.getInstance(context.applicationContext)
+        val request = PeriodicWorkRequestBuilder<PhoneSyncWorker>(6, TimeUnit.HOURS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, FeatureWorkPolicy.BACKOFF_SECONDS, TimeUnit.SECONDS)
+            .addTag(PHONE_SYNC_NAME)
+            .build()
+        manager.enqueueUniquePeriodicWork(PHONE_SYNC_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
     fun configureNotificationListenerWatch(context: Context, enabled: Boolean) {
         val manager = WorkManager.getInstance(context.applicationContext)
         if (!enabled) {
@@ -237,4 +248,24 @@ class EncryptedBackupWorker(context: Context, params: WorkerParameters) : Corout
     }
 
     companion object { private const val SECRET_KEY = "scheduled_backup_key" }
+}
+
+class PhoneSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val app = applicationContext as? OfflineBrainApplication ?: return@withContext Result.failure()
+            if (!com.cue.offlinebrain.phone.PhonePermissions.anyPermissionGranted(applicationContext)) {
+                FeatureWorkStatus.record(applicationContext, FeatureWorkScheduler.PHONE_SYNC_NAME, "skipped (no permissions)")
+                return@withContext Result.success()
+            }
+            val res = com.cue.offlinebrain.phone.PhoneMirrorSyncer.sync(applicationContext, app.database)
+            val note = if (res.error != null) "error: ${res.error}" else "success (${res.smsCount} sms, ${res.callsCount} calls)"
+            FeatureWorkStatus.record(applicationContext, FeatureWorkScheduler.PHONE_SYNC_NAME, note)
+            if (res.error != null) Result.retry() else Result.success()
+        } catch (e: Exception) {
+            FeatureWorkStatus.record(applicationContext, FeatureWorkScheduler.PHONE_SYNC_NAME, "retry after error")
+            CrashLog.record("PHONE_SYNC", "Periodic sync worker failed", e)
+            Result.retry()
+        }
+    }
 }
