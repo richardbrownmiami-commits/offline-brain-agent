@@ -1,5 +1,11 @@
 package com.cue.offlinebrain.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.cue.offlinebrain.OfflineBrainApplication
+import com.cue.offlinebrain.phone.PhoneMirrorManager
+import com.cue.offlinebrain.phone.PhoneMirrorState
+import com.cue.offlinebrain.phone.PhonePermissions
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -73,6 +79,35 @@ import kotlinx.coroutines.withContext
 @Composable
 fun PermissionsSettingsScreen(vm: BrainViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
+    val app = context.applicationContext as? OfflineBrainApplication
+    val syncProgress by PhoneMirrorState.progress.collectAsStateWithLifecycle()
+    var smsCount by remember { mutableStateOf(0) }
+    var callCount by remember { mutableStateOf(0) }
+    var permUpdateTrigger by remember { mutableStateOf(0) }
+
+    val hasSms = PhonePermissions.hasSmsPermission(context)
+    val hasCalls = PhonePermissions.hasCallLogPermission(context)
+    val hasContacts = PhonePermissions.hasContactsPermission(context)
+    val allGranted = hasSms && hasCalls && hasContacts
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        permUpdateTrigger++
+        if (permissions.values.any { it }) {
+            PhoneMirrorManager.onPermissionsGranted(context)
+        }
+    }
+
+    LaunchedEffect(syncProgress.isSyncing, permUpdateTrigger) {
+        if (app != null) {
+            withContext(Dispatchers.IO) {
+                smsCount = app.database.dao().phoneSmsRowCount()
+                callCount = app.database.dao().phoneCallRowCount()
+            }
+        }
+    }
+
     FeatureScaffold("Permissions and battery", onBack) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             FeatureCard("Help · optional access") {
@@ -82,6 +117,71 @@ fun PermissionsSettingsScreen(vm: BrainViewModel, onBack: () -> Unit) {
                 Button(onClick = { openSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, vm) }, modifier = Modifier.fillMaxWidth()) { Text("Review battery restrictions") }
                 Button(onClick = { openSettings(context, Settings.ACTION_MANAGE_OVERLAY_PERMISSION, vm) }, modifier = Modifier.fillMaxWidth()) { Text("Review floating-button permission") }
             }
+            FeatureCard("Phone mirror · SMS, Calls & Contacts") {
+                Text(
+                    "Mirror SMS and phone call logs locally into the encrypted database so you can search and ask questions about them completely offline. Contacts permission is used to display contact names instead of raw numbers. No data ever leaves your device.",
+                    color = SettingsMuted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("SMS permission: " + if (hasSms) "✓ Granted" else "✗ Not granted", fontSize = 13.sp, color = if (hasSms) MaterialTheme.colorScheme.primary else SettingsMuted)
+                    Text("Call log permission: " + if (hasCalls) "✓ Granted" else "✗ Not granted", fontSize = 13.sp, color = if (hasCalls) MaterialTheme.colorScheme.primary else SettingsMuted)
+                    Text("Contacts permission: " + if (hasContacts) "✓ Granted" else "✗ Not granted", fontSize = 13.sp, color = if (hasContacts) MaterialTheme.colorScheme.primary else SettingsMuted)
+                    Text("Mirrored in database: $smsCount SMS, $callCount calls", fontSize = 13.sp, color = SettingsMuted)
+
+                    val lastSync = PhoneMirrorState.getLastSyncTime(context)
+                    val lastSyncStr = if (lastSync > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastSync)) else "Never"
+                    Text("Last sync: $lastSyncStr", fontSize = 13.sp, color = SettingsMuted)
+
+                    PhoneMirrorState.getLastSyncError(context)?.let { err ->
+                        Text("Sync error: $err", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+
+                    if (syncProgress.isSyncing) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Syncing ${syncProgress.phase}... (${syncProgress.current}/${syncProgress.total})", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        LinearProgressIndicator(
+                            progress = { if (syncProgress.total > 0) syncProgress.current.toFloat() / syncProgress.total.toFloat() else 0f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (!allGranted) {
+                    Button(
+                        onClick = {
+                            permissionLauncher.launch(PhonePermissions.REQUIRED_PERMISSIONS)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Grant phone history permissions")
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        if (app != null) {
+                            PhoneMirrorManager.startSync(context, app.database)
+                        }
+                    },
+                    enabled = (hasSms || hasCalls) && !syncProgress.isSyncing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (syncProgress.isSyncing) "Syncing..." else "Sync phone history now")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        openSettings(context, Settings.ACTION_APPLICATION_DETAILS_SETTINGS, vm, Uri.parse("package:${context.packageName}"))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open app permissions in Settings")
+                }
+            }
+
             if (android.os.Build.MANUFACTURER.contains("Xiaomi", true) || android.os.Build.BRAND.contains("Redmi", true)) {
                 FeatureCard("Redmi / MIUI background help") {
                     Text("For the floating button, allow Cue to display pop-up windows while running in the background and to show on the lock screen. Try Settings → Apps → Manage apps → Cue → Other permissions. Menu names can vary by MIUI version. These switches are separate from Android's regular “Display over other apps” permission.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)

@@ -225,11 +225,20 @@ abstract class BrainDatabase : RoomDatabase() {
                         title AS sender
                     FROM notifications
                     WHERE deletedAt IS NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM phone_sms
-                          WHERE phone_sms.deletedAt IS NULL
-                            AND abs(phone_sms.date - notifications.postedAt) <= 120000
-                            AND phone_sms.body = notifications.text
+                      AND NOT (
+                          (notifications.category IN ('Messages/SMS', 'Messages (SMS)', 'Messages') OR notifications.packageName IN ('com.google.android.apps.messaging', 'com.google.android.apps.messages', 'com.android.mms', 'com.samsung.android.messaging'))
+                          AND EXISTS (
+                              SELECT 1 FROM phone_sms
+                              WHERE phone_sms.deletedAt IS NULL
+                                AND abs(phone_sms.date - notifications.postedAt) <= 120000
+                                AND phone_sms.body = notifications.text
+                                AND (
+                                    phone_sms.name = notifications.title
+                                    OR phone_sms.address = notifications.title
+                                    OR notifications.title LIKE '%' || phone_sms.address || '%'
+                                    OR phone_sms.address LIKE '%' || notifications.title || '%'
+                                )
+                          )
                       )
                     UNION ALL
                     SELECT

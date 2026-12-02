@@ -72,7 +72,7 @@ sealed interface BrainReply {
             items.forEach { item ->
                 append('\n').append("• ").append(item.title.ifBlank { item.packageName.substringAfterLast('.') })
                 if (item.duplicateCount > 1) append(" x").append(item.duplicateCount)
-                if (item.text.isNotBlank() && item.category !in setOf("Calls", "Messages/SMS", "Messages (SMS)")) append(" — ").append(item.text)
+                if (item.text.isNotBlank() && (readAloudRequested || item.category !in setOf("Calls", "Messages/SMS", "Messages (SMS)"))) append(" — ").append(item.text)
                 append(" · ").append(formatReplyTime(item.postedAt))
             }
             note?.takeIf(String::isNotBlank)?.let { append("\n\n").append(it) }
