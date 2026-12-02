@@ -60,7 +60,8 @@ object NotificationQueryParser {
         "get", "got", "received", "receive", "have", "has", "had", "about", "is", "are", "was", "were",
         "all", "for", "of", "on", "at", "to", "and", "or", "i", "you", "your", "with", "from", "whether",
         "notification", "notifications", "alert", "alerts", "update", "updates", "what's", "whats", "what", "who", "how", "when", "where", "which", "why", "there", "in", "recent", "latest", "newest",
-        "last", "most", "could", "would", "can", "showing", "getting", "gotten"
+        "last", "most", "could", "would", "can", "showing", "getting", "gotten",
+        "this", "that", "these", "those", "week", "weeks", "month", "months", "day", "days", "hour", "hours", "minute", "minutes"
     )
 
     fun parse(input: String): Outcome {

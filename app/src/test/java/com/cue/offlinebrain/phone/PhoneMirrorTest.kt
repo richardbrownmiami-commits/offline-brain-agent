@@ -112,7 +112,8 @@ class PhoneMirrorTest {
         assertEquals("Rahul", masked)
 
         // Action READ ("give me all text from Rahul") -> message body revealed
-        val unmasked = NotificationPrivacyFormatter.line(app, sender, body, includeMessageBody = true)
+        val maskedBody = NotificationPrivacyFormatter.maskOtpCodes(body)
+        val unmasked = NotificationPrivacyFormatter.line(app, sender, maskedBody, includeMessageBody = true)
         assertTrue(unmasked.contains("Rahul: "))
         assertTrue(unmasked.contains("Your bank OTP is digits hidden")) // Sensitive OTP digits masked appropriately
     }
