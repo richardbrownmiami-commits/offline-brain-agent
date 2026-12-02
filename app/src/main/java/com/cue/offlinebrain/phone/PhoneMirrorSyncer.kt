@@ -32,7 +32,7 @@ object PhoneMirrorSyncer {
             val err = "SMS and Call log permissions not granted"
             PhoneMirrorState.setLastSyncError(context, err)
             PhoneMirrorState.updateProgress(isSyncing = false, phase = "error", errorMessage = err)
-            ActivityLog.log(database.dao(), "Sync", ActivityLog.SOURCE_SMS, ActivityLog.STATUS_WARNING, err)
+            ActivityLog.log("Sync", ActivityLog.SOURCE_SMS, ActivityLog.STATUS_WARNING, err)
             return@withContext SyncResult(0, 0, err)
         }
 
@@ -156,7 +156,6 @@ object PhoneMirrorSyncer {
 
             if (importedSmsCount > 0 || isFirstSync) {
                 ActivityLog.log(
-                    database.dao(),
                     "Sync",
                     ActivityLog.SOURCE_SMS,
                     ActivityLog.STATUS_OK,
@@ -165,7 +164,6 @@ object PhoneMirrorSyncer {
             }
             if (importedCallsCount > 0 || isFirstSync) {
                 ActivityLog.log(
-                    database.dao(),
                     "Sync",
                     ActivityLog.SOURCE_CALLS,
                     ActivityLog.STATUS_OK,
@@ -184,7 +182,6 @@ object PhoneMirrorSyncer {
             )
             CrashLog.record("PHONE_SYNC", "Phone mirror sync failed", e)
             ActivityLog.log(
-                database.dao(),
                 "Sync",
                 ActivityLog.SOURCE_SMS,
                 ActivityLog.STATUS_ERROR,

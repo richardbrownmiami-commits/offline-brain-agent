@@ -173,6 +173,28 @@ class DiagnosticsRunner(context: Context) {
         "PASS — database opened; $total notification row(s), latest $saved; categories $categories; package search returned ${search.size} row(s). No message bodies included."
     }
 
+    private suspend fun phoneMirrorStatus(): String = withContext(Dispatchers.IO) {
+        val app = appContext as? OfflineBrainApplication ?: return@withContext "FAIL — app database is unavailable."
+        val dao = app.database.dao()
+        val hasSms = com.cue.offlinebrain.phone.PhonePermissions.hasSmsPermission(appContext)
+        val hasCalls = com.cue.offlinebrain.phone.PhonePermissions.hasCallLogPermission(appContext)
+        val hasContacts = com.cue.offlinebrain.phone.PhonePermissions.hasContactsPermission(appContext)
+        val permStr = "permissions (SMS: ${if (hasSms) "granted" else "denied"}, Calls: ${if (hasCalls) "granted" else "denied"}, Contacts: ${if (hasContacts) "granted" else "denied"})"
+
+        val smsCount = dao.phoneSmsRowCount()
+        val callsCount = dao.phoneCallRowCount()
+        val countStr = "counts (SMS: $smsCount, Calls: $callsCount)"
+
+        val lastSync = com.cue.offlinebrain.phone.PhoneMirrorState.getLastSyncTime(appContext)
+        val lastSyncStr = if (lastSync > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastSync)) else "never"
+        val lastError = com.cue.offlinebrain.phone.PhoneMirrorState.getLastSyncError(appContext) ?: "none"
+        val firstSync = if (com.cue.offlinebrain.phone.PhoneMirrorState.isFirstSyncCompleted(appContext)) "completed" else "pending"
+
+        val status = if (hasSms || hasCalls) "PASS" else "WARN"
+        "$status — $permStr, $countStr, last sync: $lastSyncStr, last error: $lastError, first sync: $firstSync."
+    }
+
+
     private suspend fun phraseRoundTrip(): String = withContext(Dispatchers.IO) {
         val app = appContext as? OfflineBrainApplication ?: return@withContext "FAIL — settings are unavailable."
         val marker = "cue-diagnostic-${System.currentTimeMillis()}"
