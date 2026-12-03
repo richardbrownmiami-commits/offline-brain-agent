@@ -32,10 +32,65 @@ object ValueLinker {
         val t = token.lowercase(Locale.ROOT).trim()
         val c = candidate.lowercase(Locale.ROOT).trim()
         if (t == c) return true
-        val maxLen = maxOf(t.length, c.length)
-        if (maxLen <= 2) return false
+        val minLen = minOf(t.length, c.length)
+        if (minLen <= 2) return false
         val dist = editDistance(t, c)
-        return if (maxLen < 5) dist <= 1 else dist <= 2
+        return if (minLen < 5) dist <= 1 else dist <= 2
+    }
+
+    /**
+     * Finds all matching columns and values for [token] across all value-linkable columns in [spec].
+     * If an alias exists in [aliases] for this token, only that alias match is returned.
+     */
+    fun findAllMatches(
+        token: String,
+        spec: DatasetSpec,
+        columnValues: Map<String, List<String>>,
+        aliases: List<AliasMapEntity>
+    ): List<LinkedValue> {
+        val t = token.lowercase(Locale.ROOT).trim()
+        if (t.isBlank() || isStopword(t)) return emptyList()
+
+        val results = mutableListOf<LinkedValue>()
+
+        // 1. Check aliases for this spec
+        for (col in spec.columns) {
+            if (!col.valueLinkable) continue
+            val cat = col.aliasCategory ?: col.name
+            val aliasMatches = aliases.filter { it.category.equals(cat, ignoreCase = true) && isFuzzyMatch(t, it.alias) }
+            for (am in aliasMatches) {
+                results.add(
+                    LinkedValue(
+                        column = col.name,
+                        matchedText = t,
+                        canonicalValue = am.canonical,
+                        isAlias = true
+                    )
+                )
+            }
+        }
+        if (results.isNotEmpty()) {
+            return results
+        }
+
+        // 2. Check candidate values across all linkable columns in spec
+        for (col in spec.columns) {
+            if (!col.valueLinkable) continue
+            val candidates = columnValues[col.name].orEmpty()
+            for (cand in candidates) {
+                if (isFuzzyMatch(t, cand)) {
+                    results.add(
+                        LinkedValue(
+                            column = col.name,
+                            matchedText = t,
+                            canonicalValue = cand,
+                            isAlias = false
+                        )
+                    )
+                }
+            }
+        }
+        return results
     }
 
     /**
@@ -114,7 +169,8 @@ object ValueLinker {
         "the", "a", "an", "is", "are", "was", "were", "of", "in", "to", "for",
         "from", "with", "about", "me", "my", "any", "all", "on", "at", "did",
         "do", "does", "get", "got", "received", "there", "have", "has", "had",
-        "give", "show", "read", "list", "who", "when", "what", "which", "how"
+        "give", "show", "read", "list", "who", "when", "what", "which", "how",
+        "messaged", "texted", "called", "sent"
     )
 
     fun isStopword(word: String): Boolean = word.lowercase(Locale.ROOT).trim() in STOPWORDS

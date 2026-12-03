@@ -73,31 +73,17 @@ class EventsQueryEngine(
         }
 
         // 2. Definition questions: "what is X", "what are X", "what does X mean", "how does X work"
-        if (Regex("^what\\s+(?:is|are)\\s+(?:a\\s+|an\\s+|the\\s+)?[a-z0-9_-]+(?:\\s+and\\s+[a-z0-9_-]+)?\\??$").matches(lower)) {
-            return false
-        }
-        if (Regex("^what\\s+does\\s+.+\\s+mean\\??$").matches(lower)) {
-            return false
-        }
-        if (Regex("^how\\s+does\\s+.+\\s+work\\??$").matches(lower)) {
-            return false
-        }
+        if (Regex("^what\\s+(?:is|are)\\s+.+\\??$").matches(lower)) return false
+        if (Regex("^what\\s+does\\s+.+\\s+mean\\??$").matches(lower)) return false
+        if (Regex("^how\\s+does\\s+.+\\s+work\\??$").matches(lower)) return false
 
         // 3. Small talk & system keywords
         if (lower in setOf("hi", "hello", "hey", "help", "who are you", "what can you do")) {
             return false
         }
 
-        val hasQuestionCue = lower.startsWith("who") || lower.startsWith("when") ||
-            lower.startsWith("which") || lower.startsWith("how many") || lower.startsWith("how much") ||
-            lower.startsWith("what") || lower.startsWith("why") || lower.startsWith("did") ||
-            lower.startsWith("is there") || lower.startsWith("are there") || lower.startsWith("any") ||
-            lower.startsWith("last time")
-
-        val hasCommandCue = lower.startsWith("give") || lower.startsWith("show") ||
-            lower.startsWith("read") || lower.startsWith("list") || lower.startsWith("find") ||
-            lower.startsWith("check") || lower.startsWith("tell") || lower.startsWith("display")
-
+        val hasQuestionCue = Regex("^(who|when|which|how many|how much|what|why|did|is there|are there|any|last time)\b").containsMatchIn(lower)
+        val hasCommandCue = Regex("^(give|show|read|list|find|check|tell|display)\b").containsMatchIn(lower)
         val hasOperator = Regex("\\b(most|top|busiest|latest|earliest|how many|last time|last)\\b").containsMatchIn(lower)
         val hasDomainKeyword = DatasetSpec.EVENTS.keywords.any { lower.contains(it) } ||
             DatasetSpec.APP_ACTIVITY.keywords.any { lower.contains(it) }
@@ -185,29 +171,56 @@ class EventsQueryEngine(
             }
         }
 
-        // Step (b): Value Linking
-        val linked = ValueLinker.link(cleanedText, spec, columnValues, aliases)
-
-        // Ambiguity check
+        // Ambiguity check before final linking:
+        // A word fits two columns or values, or two datasets
         val words = cleanedText.split(Regex("\\s+")).filter { it.isNotBlank() }
-        for (w in words) {
-            val wLower = w.lowercase(Locale.ROOT)
-            if (ValueLinker.isStopword(wLower)) continue
-            // Check if w matches multiple columns or both datasets
-            val eventMatches = ValueLinker.link(w, DatasetSpec.EVENTS, columnValues, aliases)
-            val activityMatches = ValueLinker.link(w, DatasetSpec.APP_ACTIVITY, columnValues, aliases)
-            val allMatches = (eventMatches + activityMatches).distinctBy { "${it.column}:${it.canonicalValue}" }
-            if (allMatches.size > 1 && linked.none { it.matchedText.contains(wLower) }) {
-                val options = allMatches.mapIndexed { idx, m ->
-                    val ds = if (m in eventMatches) "events" else "app_activity"
-                    ClarificationOption(idx + 1, ds, m.column, m.canonicalValue, "${m.column} (${m.canonicalValue}) in $ds")
+        val allDatasets = listOf(DatasetSpec.EVENTS, DatasetSpec.APP_ACTIVITY)
+        val allDatasetValues = mutableMapOf<String, Map<String, List<String>>>()
+        for (ds in allDatasets) {
+            val map = mutableMapOf<String, List<String>>()
+            for (col in ds.columns) {
+                if (col.valueLinkable) {
+                    map[col.name] = dao.valuesForColumn(ds.name, col.name)
                 }
-                pendingClarification = PendingClarification(input, w, options)
-                val optionsText = options.joinToString("\n") { "${it.id}. ${it.label}" }
-                return BrainReply.Text("I found more than one match for \"$w\":\n$optionsText\nReply with 1 or 2 (or the name).")
+            }
+            allDatasetValues[ds.name] = map
+        }
+
+        for (w in words) {
+            val wLower = w.lowercase(Locale.ROOT).trimEnd('.', '?', '!', ',')
+            if (ValueLinker.isStopword(wLower)) continue
+
+            val candidateMatches = mutableListOf<ClarificationOption>()
+            for (ds in allDatasets) {
+                val dsVals = allDatasetValues[ds.name] ?: emptyMap()
+                val matches = ValueLinker.findAllMatches(wLower, ds, dsVals, aliases)
+                for (m in matches) {
+                    candidateMatches.add(
+                        ClarificationOption(
+                            id = 0,
+                            dataset = ds.name,
+                            column = m.column,
+                            canonicalValue = m.canonicalValue,
+                            label = "${m.column} (${m.canonicalValue}) in ${ds.name}"
+                        )
+                    )
+                }
+            }
+
+            val distinctMatches = candidateMatches.distinctBy { "${it.dataset}:${it.column}:${it.canonicalValue}" }
+            val hasAlias = distinctMatches.any { opt ->
+                aliases.any { it.alias.equals(wLower, ignoreCase = true) && it.canonical.equals(opt.canonicalValue, ignoreCase = true) }
+            }
+            if (distinctMatches.size > 1 && !hasAlias) {
+                val numberedOptions = distinctMatches.mapIndexed { idx, opt -> opt.copy(id = idx + 1) }
+                pendingClarification = PendingClarification(input, wLower, numberedOptions)
+                val optionsText = numberedOptions.joinToString("\n") { "${it.id}. ${it.label}" }
+                return BrainReply.Text("I found more than one match for \"$wLower\":\n$optionsText\nReply with 1 or 2 (or the name).")
             }
         }
 
+        // Step (b): Value Linking
+        val linked = ValueLinker.link(cleanedText, spec, columnValues, aliases)
         // Step (c): Leftover non-stopwords
         val matchedWords = linked.map { it.matchedText.lowercase(Locale.ROOT) }.flatMap { it.split(" ") }.toSet()
         val leftoverTokens = words.filter { word ->

@@ -136,7 +136,7 @@ class EventsEngineTest {
         assertTrue(text.contains("Rahul"))
         // Explicit read should display body with OTP masked
         assertTrue(text.contains("Meeting at 5 pm"))
-        assertTrue(text.contains("[OTP]"))
+        assertTrue(text.contains("digits hidden"))
         assertTrue(text.contains("Filter:"))
     }
 
