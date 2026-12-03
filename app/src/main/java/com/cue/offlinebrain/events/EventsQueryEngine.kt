@@ -281,7 +281,7 @@ class EventsQueryEngine(
             sortAscending = sortAscending
         )
 
-        executePlanned(plannedQuery, showFilterLine, offset = 0)
+        return executePlanned(plannedQuery, showFilterLine, offset = 0)
     }
 
     private suspend fun executePlanned(
