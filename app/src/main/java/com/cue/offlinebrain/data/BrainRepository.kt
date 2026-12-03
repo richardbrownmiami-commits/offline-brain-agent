@@ -23,6 +23,7 @@ import com.cue.offlinebrain.net.PublicSkills
 import com.cue.offlinebrain.notifications.BrainNotificationListener
 import com.cue.offlinebrain.notifications.NotificationAccessState
 import com.cue.offlinebrain.notifications.NotificationPrivacyFormatter
+import com.cue.offlinebrain.events.EventsQueryEngine
 import com.cue.offlinebrain.notifications.NotificationQueryParser
 import com.cue.offlinebrain.notifications.PackageLabelResolver
 import com.cue.offlinebrain.notifications.NotificationReplyRegistry
@@ -39,7 +40,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.io.IOException
 
-class BrainRepository(private val context: Context, private val db: BrainDatabase, val settings: SettingsStore) {
+class BrainRepository(private val context: Context, private val db: BrainDatabase, val settings: SettingsStore, val eventsEngine: EventsQueryEngine = EventsQueryEngine(db)) {
     val messages: Flow<List<MessageEntity>> = db.dao().observeLatestMessages()
     val notes: Flow<List<NoteEntity>> = db.dao().observeNotes()
     private val engine = IntentEngine()
@@ -84,6 +85,26 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     suspend fun handle(text: String, onStep: (String) -> Unit = {}): BrainReply {
         val normalized = text.trim()
         if (normalized.isBlank()) return BrainReply.Text("Type a request and I'll try a matching local skill.")
+
+        val prefs = settings.settings.first()
+
+        // Events engine clarification
+        if (eventsEngine.pendingClarification != null) {
+            val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
+            if (reply != null) return reply
+        }
+
+        // Events engine paging
+        if (eventsEngine.pendingPaging != null && (normalized.equals("more", true) || normalized.equals("next", true))) {
+            val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
+            if (reply != null) return reply
+        }
+
+        // Events engine query
+        if (eventsEngine.isQueryCandidate(normalized)) {
+            val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
+            if (reply != null) return reply
+        }
 
         val followUp = notificationFollowUpKind(normalized)
         val previous = lastNotificationContext

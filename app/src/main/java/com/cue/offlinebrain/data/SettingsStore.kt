@@ -66,7 +66,9 @@ data class AppSettings(
     val notificationMutedPackages: String = "",
     val notificationMutedCategories: String = "",
     val mirrorAlarmsToSystemClock: Boolean = false,
-    val macroTutorialSeen: Boolean = false
+    val macroTutorialSeen: Boolean = false,
+    val showFilterLine: Boolean = true,
+    val weekStart: String = "Monday"
 )
 
 fun AppSettings.shouldStoreNotification(packageName: String): Boolean {
@@ -119,6 +121,8 @@ class SettingsStore(private val context: Context) {
         val notificationMutedCategories = stringPreferencesKey("notification_muted_categories")
         val mirrorAlarmsToSystemClock = booleanPreferencesKey("mirror_alarms_to_system_clock")
         val macroTutorialSeen = booleanPreferencesKey("macro_tutorial_seen")
+        val showFilterLine = booleanPreferencesKey("show_filter_line")
+        val weekStart = stringPreferencesKey("week_start")
     }
 
     val settings: Flow<AppSettings> = context.brainSettings.data.map { prefs ->
@@ -164,7 +168,9 @@ class SettingsStore(private val context: Context) {
             notificationMutedPackages = prefs[Keys.notificationMutedPackages].orEmpty(),
             notificationMutedCategories = prefs[Keys.notificationMutedCategories].orEmpty(),
             mirrorAlarmsToSystemClock = prefs[Keys.mirrorAlarmsToSystemClock] ?: false,
-            macroTutorialSeen = prefs[Keys.macroTutorialSeen] ?: false
+            macroTutorialSeen = prefs[Keys.macroTutorialSeen] ?: false,
+            showFilterLine = prefs[Keys.showFilterLine] ?: true,
+            weekStart = prefs[Keys.weekStart] ?: "Monday"
         )
     }
 
@@ -218,6 +224,8 @@ class SettingsStore(private val context: Context) {
     }
     suspend fun setMirrorAlarmsToSystemClock(value: Boolean) { context.brainSettings.edit { it[Keys.mirrorAlarmsToSystemClock] = value } }
     suspend fun setMacroTutorialSeen(seen: Boolean = true) { context.brainSettings.edit { it[Keys.macroTutorialSeen] = seen } }
+    suspend fun setShowFilterLine(value: Boolean) { context.brainSettings.edit { it[Keys.showFilterLine] = value } }
+    suspend fun setWeekStart(value: String) { context.brainSettings.edit { it[Keys.weekStart] = value } }
     suspend fun setNotificationCategoryOverride(packageName: String, category: String) {
         val pkg = packageName.trim().take(180)
         val allowed = com.cue.offlinebrain.notifications.NotificationCategory.labels
