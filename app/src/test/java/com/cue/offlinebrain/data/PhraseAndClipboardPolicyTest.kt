@@ -6,10 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhraseAndClipboardPolicyTest {
-    @Test fun phraseRoutesOnlyWhenConfiguredPhraseOccursInText() {
+    @Test fun phraseRoutesOnlyOnWholeNormalisedSentence() {
         val phrases = listOf(LearnedPhrase("weather", "weather"), LearnedPhrase("headline please", "news"))
-        assertEquals("weather", LearnedPhraseMatcher.firstMatch("What's the WEATHER in Delhi?", phrases)?.intent)
-        assertEquals("news", LearnedPhraseMatcher.firstMatch("headline please", phrases)?.intent)
+        assertEquals("weather", LearnedPhraseMatcher.firstMatch("  WEATHER! ", phrases)?.intent)
+        assertEquals("news", LearnedPhraseMatcher.firstMatch("Headline,   please.", phrases)?.intent)
+        // Substrings no longer fire.
+        assertNull(LearnedPhraseMatcher.firstMatch("What's the WEATHER in Delhi?", phrases))
+        assertNull(LearnedPhraseMatcher.firstMatch("no headline please", phrases))
         assertNull(LearnedPhraseMatcher.firstMatch("rain tomorrow", phrases))
     }
 

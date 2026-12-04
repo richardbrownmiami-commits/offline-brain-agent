@@ -203,9 +203,11 @@ class DiagnosticsRunner(context: Context) {
             app.settings.addLearnedPhrase(marker, "weather")
             added = true
             val saved = app.settings.settings.first().learnedPhrases.firstOrNull { it.phrase == marker }
-            if (saved == null || LearnedPhraseMatcher.firstMatch("please $marker", listOf(saved)) != saved)
+            if (saved == null || LearnedPhraseMatcher.firstMatch(marker.uppercase(), listOf(saved)) != saved)
                 "FAIL — the temporary phrase could not be saved or matched."
-            else "PASS — temporary phrase saved, fixed-word matched and removed; no user phrase was changed."
+            else if (LearnedPhraseMatcher.firstMatch("please $marker now", listOf(saved)) != null)
+                "FAIL — the taught phrase matched inside a longer sentence; it must match the whole sentence only."
+            else "PASS — temporary phrase saved, matched as a whole sentence only and removed; no user phrase was changed."
         } finally { if (added) runCatching { app.settings.deleteLearnedPhrase(marker) } }
     }
 
