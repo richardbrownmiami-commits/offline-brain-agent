@@ -220,13 +220,13 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Always on mode", fontWeight = FontWeight.Medium)
-                        Text(if (settings.notificationKeepAliveEnabled) "On · visible keep-alive and a six-hour health check are enabled." else "Off · On-demand is the default; the listener stays bound while Cue is open and disconnects in the background.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                        Text("Visible keep-alive service", fontWeight = FontWeight.Medium)
+                        Text(if (settings.notificationKeepAliveEnabled) "On · visible keep-alive and a six-hour health check are enabled." else "Off · optional. Helps Always connected survive on phones that kill background apps.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
                     }
                     Switch(settings.notificationKeepAliveEnabled, { vm.setNotificationKeepAliveEnabled(it) })
                 }
-                Text("On-demand saves new notifications only while the listener is connected. Notifications dismissed while it is unbound are not saved; only notifications still in the shade can be caught on reconnect. Always on uses more battery and shows a persistent Stop notification; its six-hour WorkManager check may run late and reports status only—it never repairs the listener automatically.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
-                Text("On Redmi/MIUI, Android may still require Background autostart, No restrictions for battery use, or locking Cue in Recents. Always on cannot override those system rules.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                Text("On-demand saves new notifications only while the listener is connected. Notifications dismissed while it is unbound are not saved; only notifications still in the shade can be caught on reconnect. The keep-alive service shows a persistent Stop notification; its six-hour WorkManager check may run late and reports status only—it never repairs the listener automatically.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                Text("On Redmi/MIUI, Android may still require Background autostart, No restrictions for battery use, or locking Cue in Recents. Cue cannot override those system rules.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
             }
             FeatureCard("Questions about your data") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
