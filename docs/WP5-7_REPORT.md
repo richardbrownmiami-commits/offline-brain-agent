@@ -54,6 +54,6 @@ Caveat: tests use xerial sqlite-jdbc with the Room-exported schema rather than R
 4. Turn on the battery-saver switch while Always connected: the effective mode shown becomes On-demand. Turn it off: back to Always connected. Repeat with the battery under 15% if possible.
 5. Chat, one at a time: "I hate WhatsApp", "what is OTP?", "my sender name is Rahul" → no data answer. "how many notifications from YouTube today", "who messaged me most on WhatsApp last week", "when did <contact> last call", "give me all text from <contact> this week" (bodies shown), "last time the listener disconnected" → data answers with an exact range and a Filter line.
 6. "more" after a long list pages; stops at 200.
-7. "delete notifications from YouTube" → prompt; type `yes` → asks for uppercase; type `YES` → deleted, `UNDO` within 10 s restores.
+7. "delete notifications from YouTube" → card with only Cancel (no delete button); type `yes` → asks for uppercase; type `YES` → deleted, `UNDO` within 10 s restores.
 8. Teach a phrase "weather" → "weather"; "weather" triggers it, "what's the weather in Delhi" does not.
 9. Grant SMS/Call log permissions (MIUI: also Settings > Apps > Permissions); Diagnostics shows counts and last sync.
