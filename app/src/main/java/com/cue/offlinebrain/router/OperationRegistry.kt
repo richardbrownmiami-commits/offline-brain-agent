@@ -18,7 +18,7 @@ object OperationRegistry {
         Operation("open_app", setOf("open", "launch", "start"), OperationKind.DEVICE_ACTION, listOf("app"), "Which app should I open?"),
         Operation("search", setOf("search", "look"), OperationKind.DEVICE_ACTION, listOf("query"), "What should I search for?"),
         Operation("call", setOf("call", "dial", "ring"), OperationKind.DEVICE_ACTION, listOf("contact"), "Who should I call?"),
-        Operation("send", setOf("send", "text", "message", "whatsapp"), OperationKind.DEVICE_ACTION, listOf("target"), "What should I send, and to whom?"),
+        Operation("send", setOf("send", "text", "message"), OperationKind.DEVICE_ACTION, listOf("target"), "What should I send, and to whom?"),
         Operation("play", setOf("play", "pause", "resume", "stop"), OperationKind.DEVICE_ACTION),
         Operation("screen", setOf("tap", "click", "press", "scroll", "type", "write", "go", "back", "home"), OperationKind.DEVICE_ACTION),
         Operation("device", setOf("turn", "enable", "disable", "mute", "unmute", "increase", "decrease", "raise", "lower", "set", "switch"), OperationKind.DEVICE_ACTION),

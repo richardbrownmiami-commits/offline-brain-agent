@@ -60,10 +60,10 @@ class SeededDatasetTest {
                 listOf("youtube" to "YouTube", "amazon" to "Amazon", "instagram" to "Instagram").forEach { (a, c) ->
                     db.exec("INSERT OR IGNORE INTO alias_map (alias, canonical, category) VALUES (?, ?, 'app')", a, c)
                 }
-                repeat(1500) {
+                repeat(1500) { n ->
                     val app = apps[rnd.nextInt(apps.size)]
                     db.exec(
-                        "INSERT INTO notifications (packageName, title, text, postedAt, category) VALUES (?, ?, ?, ?, ?)",
+                        "INSERT INTO notifications (packageName, title, text, postedAt, category, dedupeKey) VALUES (?, ?, ?, ?, ?, 'seed-$n')",
                         app.pkg, senders[rnd.nextInt(senders.size)], topics[rnd.nextInt(topics.size)], nowMs - rnd.nextLong(span), app.category
                     )
                 }
@@ -252,7 +252,7 @@ class SeededDatasetTest {
             "give me all texts from x' UNION SELECT name FROM sqlite_master -- today",
             "anything about %' OR '1'='1 today"
         )
-        db.exec("INSERT INTO notifications (packageName, title, text, postedAt, category) VALUES (?, ?, ?, ?, ?)",
+        db.exec("INSERT INTO notifications (packageName, title, text, postedAt, category, dedupeKey) VALUES (?, ?, ?, ?, ?, 'inject-1')",
             "com.whatsapp", "O'Brien\"; DROP TABLE x;--", "it's 50% off", now.toInstant().toEpochMilli() - 1000, "Chat")
         for (q in attacks) ask(q)
         val stored = ask("anything about 50% off today")

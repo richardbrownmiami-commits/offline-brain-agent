@@ -240,6 +240,8 @@ object Router {
         val words = e.body.split(' ')
         val readObject = words.drop(1).firstOrNull { it != "me" && it != "us" }
         val readVerb = e.form == SentenceForm.COMMAND && op?.kind == OperationKind.DATA_READ && readObject !in NON_DATA_OBJECTS
+        // "tell me a joke about messages", "show me how to send a text": a read verb with a non-data object.
+        if (e.form == SentenceForm.COMMAND && op?.kind == OperationKind.DATA_READ && !readVerb) return RouteDecision.Chat(e)
         // A question addressed to the assistant ("did you get my message") is conversation, not a data query.
         if (e.addressesAssistant && !readVerb) return RouteDecision.Chat(e)
         val strongTie = e.concepts.isNotEmpty() || e.valueTie || e.topicSearch
