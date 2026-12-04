@@ -721,11 +721,12 @@ private fun NotificationDeleteConfirmationCard(
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("Delete saved notifications?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Teal)
         Text("${reply.ids.size} selected${if (reply.totalCount > reply.ids.size) " of ${reply.totalCount} matching" else ""}${reply.category?.let { " · $it" }.orEmpty()} · ${reply.range}", fontSize = 13.sp)
-        if (reply.ids.isNotEmpty()) Text("They will be hidden now and permanently removed after 10 seconds. You can undo during that time.", color = Muted, fontSize = 12.sp)
+        if (reply.ids.isNotEmpty()) Text("After YES they are hidden at once; type UNDO within 10 seconds to restore them.", color = Muted, fontSize = 12.sp)
+        if (reply.ids.isNotEmpty() && !cancelled && !completed) Text("Type YES in chat to confirm, or anything else to cancel.", color = Muted, fontSize = 12.sp)
         if (cancelled) Text("Cancelled. Nothing was deleted.", color = Muted, fontSize = 13.sp)
         else if (completed) Text("Deletion started. Use Undo below if you changed your mind.", color = Muted, fontSize = 13.sp)
         else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = reply.ids.isNotEmpty(), onClick = { onConfirm(reply) }) { Text("Delete saved") }
+            // Deleting needs a typed YES in chat; the card no longer has a delete button.
             TextButton(onClick = onCancel) { Text("Cancel") }
         }
     }

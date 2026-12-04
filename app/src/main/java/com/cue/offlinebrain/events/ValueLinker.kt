@@ -74,6 +74,13 @@ object ValueLinker {
         }
 
         // 2. Check candidate values across all linkable columns in spec
+        // An exact (case-insensitive) value beats fuzzy neighbours: "alice" is Alice, not Voice.
+        val exact = spec.columns.filter { it.valueLinkable }.flatMap { col ->
+            columnValues[col.name].orEmpty().filter { it.equals(t, ignoreCase = true) }
+                .map { LinkedValue(column = col.name, matchedText = t, canonicalValue = it, isAlias = false) }
+        }
+        if (exact.isNotEmpty()) return exact
+
         for (col in spec.columns) {
             if (!col.valueLinkable) continue
             val candidates = columnValues[col.name].orEmpty()
@@ -138,6 +145,16 @@ object ValueLinker {
                 }
 
                 // 2. Check candidate values per column
+                if (bestMatch == null) {
+                    for (col in spec.columns) {
+                        if (!col.valueLinkable) continue
+                        val exact = columnValues[col.name].orEmpty().firstOrNull { it.equals(ngram, ignoreCase = true) }
+                        if (exact != null) {
+                            bestMatch = LinkedValue(column = col.name, matchedText = ngram, canonicalValue = exact, isAlias = false)
+                            break
+                        }
+                    }
+                }
                 if (bestMatch == null) {
                     for (col in spec.columns) {
                         if (!col.valueLinkable) continue

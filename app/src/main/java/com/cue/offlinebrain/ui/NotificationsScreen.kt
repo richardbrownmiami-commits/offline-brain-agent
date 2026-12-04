@@ -193,15 +193,56 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
                 if (listenerState.getLong("listener_check_at", 0L) > 0) {
                     Text("Background check: ${listenerState.getString("listener_check_result", "unknown")} · WorkManager may run later than planned.", color = MutedText, fontSize = 12.sp)
                 }
+                val captureMode = com.cue.offlinebrain.notifications.ListenerMode.parse(settings.notificationCaptureMode)
+                Text("Notification capture", fontWeight = FontWeight.Medium)
+                com.cue.offlinebrain.notifications.ListenerMode.entries.forEach { option ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        androidx.compose.material3.RadioButton(
+                            selected = captureMode == option,
+                            onClick = { vm.setNotificationCaptureMode(option, settings.listenerBatterySaver) }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(option.label + if (option == com.cue.offlinebrain.notifications.ListenerMode.ALWAYS_CONNECTED) " (default)" else "")
+                            Text(
+                                if (option == com.cue.offlinebrain.notifications.ListenerMode.ALWAYS_CONNECTED) "Stays bound; never released for being idle."
+                                else "Released after 30 s idle in the background; rebinds when you open Cue or ask a question.",
+                                color = MutedText, fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Always on mode", fontWeight = FontWeight.Medium)
-                        Text(if (settings.notificationKeepAliveEnabled) "On · visible keep-alive and a six-hour health check are enabled." else "Off · On-demand is the default; the listener stays bound while Cue is open and disconnects in the background.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                        Text("Battery saver")
+                        Text("Use On-demand now. Below ${com.cue.offlinebrain.notifications.ListenerModePolicy.LOW_BATTERY_PERCENT}% battery On-demand is used automatically.", color = MutedText, fontSize = 12.sp)
+                    }
+                    Switch(settings.listenerBatterySaver, { vm.setNotificationCaptureMode(captureMode, it) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Visible keep-alive service", fontWeight = FontWeight.Medium)
+                        Text(if (settings.notificationKeepAliveEnabled) "On · visible keep-alive and a six-hour health check are enabled." else "Off · optional. Helps Always connected survive on phones that kill background apps.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
                     }
                     Switch(settings.notificationKeepAliveEnabled, { vm.setNotificationKeepAliveEnabled(it) })
                 }
-                Text("On-demand saves new notifications only while the listener is connected. Notifications dismissed while it is unbound are not saved; only notifications still in the shade can be caught on reconnect. Always on uses more battery and shows a persistent Stop notification; its six-hour WorkManager check may run late and reports status only—it never repairs the listener automatically.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
-                Text("On Redmi/MIUI, Android may still require Background autostart, No restrictions for battery use, or locking Cue in Recents. Always on cannot override those system rules.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                Text("On-demand saves new notifications only while the listener is connected. Notifications dismissed while it is unbound are not saved; only notifications still in the shade can be caught on reconnect. The keep-alive service shows a persistent Stop notification; its six-hour WorkManager check may run late and reports status only—it never repairs the listener automatically.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                Text("On Redmi/MIUI, Android may still require Background autostart, No restrictions for battery use, or locking Cue in Recents. Cue cannot override those system rules.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            FeatureCard("Questions about your data") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Show Filter line")
+                        Text("Adds one plain line saying which filters and exact time range were used.", color = MutedText, fontSize = 12.sp)
+                    }
+                    Switch(settings.showFilterLine, { vm.setShowFilterLine(it) })
+                }
+                Text("\"This week\" starts", fontWeight = FontWeight.Medium)
+                listOf("Monday" to "Monday 00:00", "rolling" to "Rolling 7 days").forEach { (value, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        androidx.compose.material3.RadioButton(selected = settings.weekStart == value, onClick = { vm.setWeekStart(value) })
+                        Text(label)
+                    }
+                }
             }
             FeatureCard("In-app alerts") {
                 Text("Successful captures can show a short in-app banner and a New item in Chat. Mute lists affect alerts only; matching notifications are still saved in local history. Calls and SMS previews hide their body; OTP digits are masked in speech unless you choose Read code.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)

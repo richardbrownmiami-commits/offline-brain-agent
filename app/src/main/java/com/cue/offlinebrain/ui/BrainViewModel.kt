@@ -659,6 +659,25 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { CrashLog.record("NOTIFICATIONS", "live capture setting failed", it); _toast.value = "Live capture setting could not be saved." }
         }
     }
+    fun setNotificationCaptureMode(mode: com.cue.offlinebrain.notifications.ListenerMode, batterySaver: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                app.settings.setNotificationCaptureMode(mode, batterySaver)
+                val effective = com.cue.offlinebrain.notifications.ListenerModeState.effective(getApplication())
+                if (effective.mode == com.cue.offlinebrain.notifications.ListenerMode.ALWAYS_CONNECTED) {
+                    NotificationAccessState.requestOnDemandRebind(getApplication(), "mode-always-connected")
+                }
+                _toast.value = "Notification capture: ${effective.mode.label} (${effective.reason})."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                CrashLog.record("NOTIFICATIONS", "capture mode setting failed", error)
+                _toast.value = "Notification capture mode could not be saved."
+            }
+        }
+    }
+    fun setShowFilterLine(value: Boolean) = setting { setShowFilterLine(value) }
+    fun setWeekStart(value: String) = setting { setWeekStart(value) }
     fun setNotificationKeepAliveEnabled(value: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -666,7 +685,8 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
                 FeatureWorkScheduler.configureNotificationListenerWatch(getApplication(), value)
                 if (value) {
                     NotificationListenerKeepAliveService.start(getApplication())
-                    NotificationAccessState.repair(getApplication())
+                    // Component repair stays a user tap on "Fix listener connection"; only a plain rebind here.
+                    NotificationAccessState.requestOnDemandRebind(getApplication(), "keep-alive-enabled")
                     _toast.value = "Visible listener keep-alive started; WorkManager will check about every 6 hours when Android allows."
                 } else {
                     NotificationListenerKeepAliveService.stop(getApplication())

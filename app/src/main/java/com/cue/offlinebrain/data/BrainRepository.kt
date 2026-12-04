@@ -32,6 +32,9 @@ import com.cue.offlinebrain.summary.ExtractiveSummarizer
 import com.cue.offlinebrain.summary.DocumentKind
 import com.cue.offlinebrain.summary.ResumeDocumentParser
 import com.cue.offlinebrain.voice.VoiceSpeechOutput
+import com.cue.offlinebrain.router.QueryOperator
+import com.cue.offlinebrain.router.RouteDecision
+import com.cue.offlinebrain.router.Router
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -58,6 +61,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         DeviceStatusProvider.Request.ANDROID_VERSION, DeviceStatusProvider.Request.UPTIME, DeviceStatusProvider.Request.TEMPERATURE,
         DeviceStatusProvider.Request.INSTALLED_APPS, DeviceStatusProvider.Request.NETWORK_OPERATOR, DeviceStatusProvider.Request.IP_ADDRESS
     )
+    private val EXPLICIT_LOOKUP = Regex("(?i)^\\s*(?:who\\s+(?:is|was)|tell\\s+me\\s+about|define|explain|wikipedia|wiki)\\b")
     private val commandCandidate = Regex("(?i)^\\s*(?:open|launch|start|search|find|look\\s+for|type|write|tap|click|press|scroll|go\\s+back|go\\s+home|go\\s+to|back|home|call|play|send)\\b")
 
     private enum class NotificationFollowUpKind { WHY, MORE, DETAILS, AGAIN, READ_IT, REPLY_TO_LAST, MARK_THAT_UNREAD, DELETE_THOSE }
@@ -82,26 +86,56 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         ))
     }
 
+    @Volatile private var pendingDelete: BrainReply.NotificationDeleteConfirmation? = null
+    @Volatile private var pendingDatasetChoice: String? = null
+    @Volatile private var lastChatDelete: Pair<List<Long>, Long>? = null
+
     suspend fun handle(text: String, onStep: (String) -> Unit = {}): BrainReply {
         val normalized = text.trim()
         if (normalized.isBlank()) return BrainReply.Text("Type a request and I'll try a matching local skill.")
 
         val prefs = settings.settings.first()
 
-        // Events engine clarification
+        // Typed YES confirms the last delete request; anything else cancels it.
+        pendingDelete?.let { pending ->
+            if (normalized != "YES" && normalized.equals("yes", ignoreCase = true)) {
+                return BrainReply.Text("To delete, type YES in capital letters. Anything else cancels.")
+            }
+            pendingDelete = null
+            if (normalized == "YES") return confirmChatDelete(pending)
+            if (normalized.equals("no", ignoreCase = true) || normalized.equals("cancel", ignoreCase = true)) return BrainReply.Text("Delete cancelled. Nothing was removed.")
+        }
+        if (normalized.equals("undo", ignoreCase = true)) {
+            lastChatDelete?.let { (ids, deletedAt) ->
+                lastChatDelete = null
+                if (System.currentTimeMillis() - deletedAt <= 10_000L) {
+                    withContext(Dispatchers.IO) { db.dao().undoSoftDeleteNotifications(ids, deletedAt) }
+                    return BrainReply.Text("Restored ${ids.size} notification(s).")
+                }
+                return BrainReply.Text("The 10-second undo window has passed.")
+            }
+        }
+
+        // Typed answer to "which dataset?" ("1", "2", or the name).
+        pendingDatasetChoice?.let { original ->
+            pendingDatasetChoice = null
+            val lower = normalized.lowercase(Locale.ROOT)
+            val dataset = when {
+                lower == "1" || lower.startsWith("notif") || lower.startsWith("message") || lower.startsWith("call") || lower.startsWith("events") -> com.cue.offlinebrain.events.DatasetSpec.EVENTS.name
+                lower == "2" || lower.startsWith("activ") || lower.startsWith("app") || lower.startsWith("log") -> com.cue.offlinebrain.events.DatasetSpec.APP_ACTIVITY.name
+                else -> null
+            }
+            if (dataset != null) {
+                eventsEngine.handle(original, prefs.showFilterLine, prefs.weekStart, datasetOverride = dataset, force = true)?.let { return it }
+            }
+        }
+
+        // Events engine clarification ("1", "sender") and paging ("more").
         if (eventsEngine.pendingClarification != null) {
             val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
             if (reply != null) return reply
         }
-
-        // Events engine paging
         if (eventsEngine.pendingPaging != null && (normalized.equals("more", true) || normalized.equals("next", true))) {
-            val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
-            if (reply != null) return reply
-        }
-
-        // Events engine query
-        if (eventsEngine.isQueryCandidate(normalized)) {
             val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
             if (reply != null) return reply
         }
@@ -118,7 +152,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             if (followUp == NotificationFollowUpKind.DELETE_THOSE) {
                 if (previous.resultIds.isEmpty()) return BrainReply.Text("There are no saved notifications in the last result to delete.")
                 val now = System.currentTimeMillis()
-                return BrainReply.NotificationDeleteConfirmation(previous.resultIds.take(500), previous.category, "the previous results", now, previous.resultIds.size)
+                return rememberDelete(BrainReply.NotificationDeleteConfirmation(previous.resultIds.take(500), previous.category, "the previous results", now, previous.resultIds.size))
             }
             if (followUp == NotificationFollowUpKind.REPLY_TO_LAST) {
                 val row = previous.latestNotificationId?.let { db.dao().notificationById(it) }
@@ -143,13 +177,148 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             return handleNotificationQuestion(normalized, NotificationQueryParser.Outcome.Parsed(repeatedQuery))
         }
 
-        val notificationQuery = NotificationQueryParser.parse(normalized)
-        if (shouldRouteNotification(normalized, notificationQuery)) {
-            lastNotificationContext = null
-            return handleNotificationQuestion(normalized, notificationQuery)
-        }
-        lastNotificationContext = null
+        return route(normalized, prefs, allowAutomation = true, allowLearned = true, nested = false, onStep = onStep)
+    }
 
+    private fun rememberDelete(reply: BrainReply.NotificationDeleteConfirmation): BrainReply {
+        pendingDelete = reply
+        return reply
+    }
+
+    private suspend fun confirmChatDelete(pending: BrainReply.NotificationDeleteConfirmation): BrainReply = withContext(Dispatchers.IO) {
+        val ids = pending.ids.distinct().take(500)
+        if (ids.isEmpty()) return@withContext BrainReply.Text("There was nothing to delete.")
+        val deletedAt = System.currentTimeMillis()
+        db.dao().softDeleteNotifications(ids, deletedAt)
+        lastChatDelete = ids to deletedAt
+        ActivityLog.log("notifications_deleted", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, "Deleted ${ids.size} notification(s) after typed YES")
+        BrainReply.Text("Deleted ${ids.size} notification(s). Type UNDO within 10 seconds to restore them.")
+    }
+
+    /**
+     * Router front door. Taught phrases and automation rules match the whole normalised sentence only;
+     * everything else is decided by [Router] from evidence, and existing handlers stay as destinations.
+     */
+    private suspend fun route(
+        normalized: String,
+        prefs: AppSettings,
+        allowAutomation: Boolean,
+        allowLearned: Boolean,
+        nested: Boolean,
+        onStep: (String) -> Unit
+    ): BrainReply {
+        if (allowLearned) {
+            LearnedPhraseMatcher.firstMatch(normalized, prefs.learnedPhrases)?.let { phrase ->
+                return brainReplyFromLegacyText(runTaughtPhrase(phrase, normalized, prefs, onStep))
+            }
+        }
+        if (allowAutomation) {
+            val key = LearnedPhraseMatcher.normalize(normalized)
+            val rule = withContext(Dispatchers.IO) { db.dao().enabledAutomationRules() }
+                .firstOrNull { LearnedPhraseMatcher.normalize(it.triggerPhrase) == key }
+            if (rule != null && LearnedPhraseMatcher.normalize(rule.actionText) != key) {
+                CrashLog.record("AUTOMATION", "user rule matched id=${rule.id}")
+                return route(rule.actionText.trim(), prefs, allowAutomation = false, allowLearned = true, nested = true, onStep = onStep)
+            }
+        }
+
+        val decision = withContext(Dispatchers.IO) {
+            val aliases = runCatching { db.dao().allAliases() }.getOrDefault(emptyList())
+            val values = com.cue.offlinebrain.events.DatasetSpec.ALL.associate { spec ->
+                spec.name to spec.columns.filter { it.valueLinkable }.associate { col ->
+                    col.name to runCatching { db.dao().valuesForColumn(spec.name, col.name) }.getOrDefault(emptyList())
+                }
+            }
+            Router.decide(normalized, java.time.ZonedDateTime.now(), prefs.weekStart, values, aliases)
+        }
+        lastRouteDecision = decision
+        if (!nested) lastNotificationContext = null
+
+        return when (decision) {
+            is RouteDecision.Data -> {
+                if (decision.dataset == com.cue.offlinebrain.events.DatasetSpec.EVENTS.name) wakeListenerForQuestion(prefs)
+                val parsed = NotificationQueryParser.parse(normalized)
+                if (prefersNotificationCard(decision, parsed)) handleNotificationQuestion(normalized, parsed)
+                else eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart, datasetOverride = decision.dataset, force = true)
+                    ?: BrainReply.Text("I couldn't build a safe query for that. Try naming a source, sender or time, such as ‘texts from Rahul this week’.")
+            }
+            is RouteDecision.Knowledge -> knowledgeReply(normalized, decision.topic, prefs, onStep)
+            is RouteDecision.Ask -> {
+                if (decision.options.isNotEmpty() && !nested) pendingDatasetChoice = normalized
+                BrainReply.Text(decision.question)
+            }
+            is RouteDecision.Action -> {
+                if (decision.operationId == "notification_manage") {
+                    val parsed = NotificationQueryParser.parse(normalized)
+                    val manage = parsed is NotificationQueryParser.Outcome.Parsed && parsed.query.action in setOf(
+                        NotificationQueryParser.Action.MARK_UNREAD, NotificationQueryParser.Action.DELETE,
+                        NotificationQueryParser.Action.CLEAR, NotificationQueryParser.Action.REPLY
+                    )
+                    if (manage) {
+                        val reply = handleNotificationQuestion(normalized, parsed)
+                        return if (reply is BrainReply.NotificationDeleteConfirmation) rememberDelete(reply) else reply
+                    }
+                }
+                dispatch(normalized, allowWiki = false, onStep = onStep)
+            }
+            is RouteDecision.Chat -> dispatch(normalized, allowWiki = false, onStep = onStep)
+        }
+    }
+
+    @Volatile var lastRouteDecision: RouteDecision? = null
+        private set
+
+    /** Simple "show/any notifications" requests keep the existing notification cards. */
+    private fun prefersNotificationCard(decision: RouteDecision.Data, parsed: NotificationQueryParser.Outcome): Boolean {
+        val e = decision.evidence
+        if (decision.dataset != com.cue.offlinebrain.events.DatasetSpec.EVENTS.name) return false
+        if (parsed !is NotificationQueryParser.Outcome.Parsed) return false
+        if (e.timeRange != null || e.valueTie || e.topicSearch) return false
+        if (e.operators.any { it !in setOf(QueryOperator.ANY, QueryOperator.UNREAD, QueryOperator.ALL) }) return false
+        if (e.questionWord in setOf("who", "when", "which", "how", "why")) return false
+        return e.concepts.isNotEmpty() && e.concepts.all { it.label == "notifications" }
+    }
+
+    /** In On-demand mode a data question rebinds the listener (bounded 3-second wait) before querying. */
+    private suspend fun wakeListenerForQuestion(prefs: AppSettings) {
+        if (!prefs.notificationLiveCaptureEnabled) return
+        if (NotificationAccessState.enabled(context) && !NotificationAccessState.connected) {
+            val reconnected = NotificationAccessState.ensureConnected(context, "chat-question")
+            if (!reconnected) CrashLog.record("NOTIFICATIONS", "question rebind wait expired; querying saved rows")
+        }
+    }
+
+    /** Definition questions with no data tie: small talk, then existing skills, then FAQ, then Wikipedia. */
+    private suspend fun knowledgeReply(normalized: String, topic: String, prefs: AppSettings, onStep: (String) -> Unit): BrainReply {
+        smallTalkRouter.reply(normalized)?.let { return BrainReply.Text(it) }
+        if (VolumeCommandParser.parse(normalized) != VolumeCommand.NotCommand || DeviceStatusProvider.classify(normalized) != null) {
+            return dispatch(normalized, allowWiki = false, onStep = onStep)
+        }
+        val skill = engine.classify(contextualize(normalized, prefs), prefs.customPhrase, prefs.defaultCity).name
+        if (skill in setOf("weather", "news", "currency", "alarm", "help", "greeting", "summary", "custom")) {
+            return dispatch(normalized, allowWiki = false, onStep = onStep)
+        }
+        val faq = searchFaq(topic.ifBlank { normalized })
+        if (faq != null) return BrainReply.Text(faq)
+        if (topic.isBlank()) return BrainReply.Text("Tell me what topic to look up.")
+        return BrainReply.Text(withContext(Dispatchers.IO) {
+            runCatching { publicSkills.wikipedia(topic) }.getOrElse { "I don't know, and Wikipedia could not provide a usable answer for ‘$topic’." }
+        })
+    }
+
+    private suspend fun searchFaq(text: String): String? = withContext(Dispatchers.IO) {
+        val genericQuestionWords = setOf("how", "what", "who", "when", "where", "why", "which", "is", "are", "do", "does", "can", "you", "me")
+        val terms = engine.tokenize(text).filter { it.length >= 3 && it.lowercase(Locale.ROOT) !in genericQuestionWords }.distinct().take(6)
+        if (terms.isEmpty()) return@withContext null
+        val fts = terms.joinToString(" OR ") { "\"$it\"" }
+        val faq = try { db.dao().searchFaq(fts) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) { CrashLog.record("FAQ", "FAQ search failed", error); emptyList() }
+        faq.firstOrNull()?.answer?.takeIf { it.isNotBlank() }
+    }
+
+    /** Existing handlers as destinations. Volume and device status are checked exactly once, here. */
+    private suspend fun dispatch(normalized: String, allowWiki: Boolean, onStep: (String) -> Unit): BrainReply {
         val volumeCommand = VolumeCommandParser.parse(normalized)
         if (volumeCommand != VolumeCommand.NotCommand) {
             val result = withContext(Dispatchers.Main) { DeviceStatusProvider.applyVolumeCommand(context, volumeCommand) }
@@ -159,11 +328,20 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             val result = withContext(Dispatchers.Main) { DeviceStatusProvider.reply(context, request, normalized) }
             return if (request in READ_ONLY_STATUS_REQUESTS) deviceStatusCard(statusTitle(request), result) else BrainReply.Text(result)
         }
-
-        return brainReplyFromLegacyText(handleLegacy(normalized, allowAutomation = true, allowLearned = true, onStep = onStep))
+        return brainReplyFromLegacyText(dispatchLegacy(normalized, allowWiki, onStep))
     }
 
-    private suspend fun handleLegacy(text: String, allowAutomation: Boolean, allowLearned: Boolean, onStep: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    /** Kept for taught phrases, chains and macros: nested commands go through the same router. */
+    private suspend fun handleLegacy(text: String, allowAutomation: Boolean, allowLearned: Boolean, onStep: (String) -> Unit): String {
+        val prefs = settings.settings.first()
+        val normalized = text.trim()
+        if (normalized.isBlank()) return "Type a request and I'll try a matching local skill."
+        val reply = route(normalized, prefs, allowAutomation, allowLearned, nested = true, onStep = onStep)
+        if (reply is BrainReply.NotificationDeleteConfirmation) return "Deleting notifications from a macro is not allowed. Ask in chat and type YES to confirm."
+        return reply.plainText
+    }
+
+    private suspend fun dispatchLegacy(text: String, allowWiki: Boolean, onStep: (String) -> Unit): String = withContext(Dispatchers.IO) {
         val prefs = settings.settings.first()
         val normalized = text.trim()
         if (normalized.isBlank()) return@withContext "Type a request and I'll try a matching local skill."
@@ -186,15 +364,6 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             return@withContext if (answer.isBlank()) "I couldn't find enough readable text in the saved document to answer that." else
                 "From the saved document (extractive source sentences):\n$answer"
         }
-        val notificationQuery = NotificationQueryParser.parse(normalized)
-        if (shouldRouteNotification(normalized, notificationQuery)) return@withContext handleNotificationQuestion(normalized, notificationQuery).plainText
-        val volumeCommand = VolumeCommandParser.parse(normalized)
-        if (volumeCommand != VolumeCommand.NotCommand) {
-            return@withContext withContext(Dispatchers.Main) { DeviceStatusProvider.applyVolumeCommand(context, volumeCommand) }
-        }
-        DeviceStatusProvider.classify(normalized)?.let { request ->
-            return@withContext withContext(Dispatchers.Main) { DeviceStatusProvider.reply(context, request, normalized) }
-        }
         if (looksLikeWebUrl(normalized)) return@withContext documents.web(normalized)
 
         val dryRun = normalized.startsWith("dry run ", ignoreCase = true)
@@ -211,23 +380,6 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         }
 
         val request = contextualize(normalized, prefs)
-        val trained = if (allowLearned) LearnedPhraseMatcher.firstMatch(request, prefs.learnedPhrases) else null
-        if (trained != null) return@withContext runTaughtPhrase(trained, request, prefs, onStep)
-        if (allowAutomation) {
-            val rule = db.dao().enabledAutomationRules().firstOrNull { request.contains(it.triggerPhrase, ignoreCase = true) }
-            if (rule != null && !rule.actionText.equals(normalized, ignoreCase = true)) {
-                CrashLog.record("AUTOMATION", "user rule matched id=${rule.id}")
-                return@withContext handleLegacy(rule.actionText, allowAutomation = false, allowLearned = true, onStep = onStep)
-            }
-        }
-
-        if (normalized.contains("otp", true) && (normalized.contains("what", true) || normalized.contains("code", true))) {
-            val access = notificationPermissionStatus()
-            val start = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
-            val found = db.dao().searchRecentOtpNotifications(start)
-            return@withContext withNotificationAccessNote(formatNotifications(found, "No matching saved code notifications were found."), access)
-        }
-
         val match = engine.classify(request, prefs.customPhrase, prefs.defaultCity)
         when (match.name) {
             "greeting" -> "Hi. I work from rules stored on your phone. Try a weather lookup, ‘latest news’, ‘who is Ada Lovelace’, a currency conversion, an alarm, or a note."
@@ -241,7 +393,8 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                 settings.rememberContext("news")
                 requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { publicSkills.headlines(prefs.newsFeed) }
             }
-            "wiki" -> if (match.query.isNullOrBlank()) "Tell me what person or topic to look up, such as ‘who is Ada Lovelace’." else publicSkills.wikipedia(match.query)
+            "wiki" -> if (!allowWiki && !EXPLICIT_LOOKUP.containsMatchIn(request)) "I don't know how to handle that with my local rules. Try a built-in skill or add a trigger phrase in Settings."
+                else if (match.query.isNullOrBlank()) "Tell me what person or topic to look up, such as ‘who is Ada Lovelace’." else publicSkills.wikipedia(match.query)
             "currency" -> {
                 val m = Regex("(?i)(?:(\\d+(?:\\.\\d+)?)\\s*)?([A-Z]{3})\\s+(?:to|in)\\s+([A-Z]{3})").find(request)
                     ?: Regex("(?i)convert\\s+(\\d+(?:\\.\\d+)?)\\s+([A-Z]{3})\\s+to\\s+([A-Z]{3})").find(request)
@@ -283,16 +436,8 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                 }
             }
             else -> {
-                val genericQuestionWords = setOf("how", "what", "who", "when", "where", "why", "which", "is", "are", "do", "does", "can", "you", "me")
-                val terms = engine.tokenize(request).filter { it.length >= 3 && it.lowercase(Locale.ROOT) !in genericQuestionWords }.distinct().take(6)
-                val fts = if (terms.size < 2) "" else terms.joinToString(" OR ") { "\"$it\"" }
-                val faq = if (fts.isBlank()) emptyList() else try { db.dao().searchFaq(fts) }
-                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (error: Exception) { CrashLog.record("FAQ", "FAQ search failed", error); emptyList() }
-                if (faq.isNotEmpty()) faq.firstOrNull()?.answer.orEmpty()
-                else if (Regex("(?i)\\b(what|why|how|who|when|where|which|define|explain)\\b").containsMatchIn(request)) {
-                    runCatching { publicSkills.wikipedia(request.replace(Regex("[?!.]$"), "")) }.getOrElse { "I don't know. My local rules did not match, and Wikipedia could not provide a usable answer. Try a clearer request or add a phrase in Settings." }
-                } else "I don't know how to handle that with my local rules. Try a built-in skill or add a trigger phrase in Settings."
+                searchFaq(request)
+                    ?: "I don't know how to handle that with my local rules. Try a built-in skill or add a trigger phrase in Settings."
             }
         }
     }
@@ -555,10 +700,8 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         if (summaryOnly) return BrainReply.NotificationSummaryCard(title, category, found.size, unreadCount, latestAt, categoryCounts, note)
 
         val now = System.currentTimeMillis()
-        val shown = if (found.isEmpty()) emptyList() else {
-            db.dao().markNotificationsRead(found.map { it.id }, now)
-            found.map { if (it.isUnread) it.copy(isUnread = false, readAt = now) else it }
-        }
+        // Showing results never marks them read; read state changes only on an explicit "mark … read" action.
+        val shown = found
         val grouped = shown.groupBy { row ->
             if (row.category == "Music and media") "media\u0000${row.packageName}\u0000${row.title}"
             else listOf(row.packageName, row.title, row.text, row.category, row.groupName).joinToString("\u0000")
@@ -746,22 +889,6 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             val detail = NotificationPrivacyFormatter.line(row.category, sender, row.text, includeMessageBody)
             val group = row.groupName.takeIf { it.isNotBlank() && row.category == "Chat" }?.let { "$it — " }.orEmpty()
             "• $group$detail"
-        }
-    }
-
-    private fun shouldRouteNotification(text: String, outcome: NotificationQueryParser.Outcome): Boolean {
-        val lower = text.lowercase(Locale.ROOT)
-        if (Regex("\\bnotifications?\\b").containsMatchIn(lower)) return true
-        if (commandCandidate.containsMatchIn(text)) return false
-        val hasAction = Regex("(?i)\\b(show|sho|read|tell|list|what|any|open|new|unread|latest|delete|clear|mark|reply|check)\\b").containsMatchIn(text)
-        val hasCategory = Regex("(?i)\\b(text|texts|sms|message|messages|chat|whatsapp|telegram|call|calls|missed|system|android|phone|music|media|youtube|social|email|weather|shopping|food|games|finance)\\b").containsMatchIn(text)
-        return when (outcome) {
-            is NotificationQueryParser.Outcome.Parsed -> outcome.query.action in setOf(
-                NotificationQueryParser.Action.MARK_UNREAD, NotificationQueryParser.Action.DELETE,
-                NotificationQueryParser.Action.CLEAR, NotificationQueryParser.Action.REPLY
-            ) || outcome.query.contact != null || (hasAction && hasCategory)
-            is NotificationQueryParser.Outcome.Clarify -> hasAction && hasCategory
-            is NotificationQueryParser.Outcome.Rejected -> hasAction && hasCategory
         }
     }
 

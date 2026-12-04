@@ -18,8 +18,19 @@ private val Context.brainSettings by preferencesDataStore(name = "brain_settings
 data class LearnedPhrase(val phrase: String, val intent: String, val argument: String = "")
 
 object LearnedPhraseMatcher {
-    fun firstMatch(query: String, phrases: List<LearnedPhrase>): LearnedPhrase? =
-        phrases.firstOrNull { it.phrase.isNotBlank() && query.contains(it.phrase, ignoreCase = true) }
+    /** Lower-case, drop punctuation, collapse whitespace. Taught phrases compare on this form only. */
+    fun normalize(text: String): String = text.lowercase(java.util.Locale.ROOT)
+        .replace('\u2019', '\'')
+        .replace(Regex("[^\\p{L}\\p{N}'\\s]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    /** Whole-sentence match only: "turn on lights" never fires inside "don't turn on lights yet". */
+    fun firstMatch(query: String, phrases: List<LearnedPhrase>): LearnedPhrase? {
+        val key = normalize(query)
+        if (key.isBlank()) return null
+        return phrases.firstOrNull { it.phrase.isNotBlank() && normalize(it.phrase) == key }
+    }
 }
 
 object ClipboardCapturePolicy {
@@ -68,7 +79,9 @@ data class AppSettings(
     val mirrorAlarmsToSystemClock: Boolean = false,
     val macroTutorialSeen: Boolean = false,
     val showFilterLine: Boolean = true,
-    val weekStart: String = "Monday"
+    val weekStart: String = "Monday",
+    val notificationCaptureMode: String = "always",
+    val listenerBatterySaver: Boolean = false
 )
 
 fun AppSettings.shouldStoreNotification(packageName: String): Boolean {
@@ -123,6 +136,8 @@ class SettingsStore(private val context: Context) {
         val macroTutorialSeen = booleanPreferencesKey("macro_tutorial_seen")
         val showFilterLine = booleanPreferencesKey("show_filter_line")
         val weekStart = stringPreferencesKey("week_start")
+        val notificationCaptureMode = stringPreferencesKey("notification_capture_mode")
+        val listenerBatterySaver = booleanPreferencesKey("listener_battery_saver")
     }
 
     val settings: Flow<AppSettings> = context.brainSettings.data.map { prefs ->
@@ -170,7 +185,9 @@ class SettingsStore(private val context: Context) {
             mirrorAlarmsToSystemClock = prefs[Keys.mirrorAlarmsToSystemClock] ?: false,
             macroTutorialSeen = prefs[Keys.macroTutorialSeen] ?: false,
             showFilterLine = prefs[Keys.showFilterLine] ?: true,
-            weekStart = prefs[Keys.weekStart] ?: "Monday"
+            weekStart = prefs[Keys.weekStart] ?: "Monday",
+            notificationCaptureMode = prefs[Keys.notificationCaptureMode] ?: "always",
+            listenerBatterySaver = prefs[Keys.listenerBatterySaver] ?: false
         )
     }
 
@@ -225,7 +242,14 @@ class SettingsStore(private val context: Context) {
     suspend fun setMirrorAlarmsToSystemClock(value: Boolean) { context.brainSettings.edit { it[Keys.mirrorAlarmsToSystemClock] = value } }
     suspend fun setMacroTutorialSeen(seen: Boolean = true) { context.brainSettings.edit { it[Keys.macroTutorialSeen] = seen } }
     suspend fun setShowFilterLine(value: Boolean) { context.brainSettings.edit { it[Keys.showFilterLine] = value } }
-    suspend fun setWeekStart(value: String) { context.brainSettings.edit { it[Keys.weekStart] = value } }
+    suspend fun setWeekStart(value: String) { context.brainSettings.edit { it[Keys.weekStart] = if (value == "rolling") "rolling" else "Monday" } }
+    suspend fun setNotificationCaptureMode(mode: com.cue.offlinebrain.notifications.ListenerMode, batterySaver: Boolean) {
+        context.brainSettings.edit {
+            it[Keys.notificationCaptureMode] = mode.storageValue
+            it[Keys.listenerBatterySaver] = batterySaver
+        }
+        com.cue.offlinebrain.notifications.ListenerModeState.saveUserChoice(context, mode, batterySaver)
+    }
     suspend fun setNotificationCategoryOverride(packageName: String, category: String) {
         val pkg = packageName.trim().take(180)
         val allowed = com.cue.offlinebrain.notifications.NotificationCategory.labels

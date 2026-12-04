@@ -5,6 +5,8 @@ import com.cue.offlinebrain.data.BrainDao
 import com.cue.offlinebrain.data.BrainDatabase
 import com.cue.offlinebrain.data.BrainReply
 import com.cue.offlinebrain.notifications.NotificationPrivacyFormatter
+import com.cue.offlinebrain.router.ConceptLexicon
+import com.cue.offlinebrain.router.Router
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -39,7 +41,8 @@ data class ClarificationOption(
 data class PendingClarification(
     val originalQuery: String,
     val ambiguousWord: String,
-    val options: List<ClarificationOption>
+    val options: List<ClarificationOption>,
+    val datasetOverride: String? = null
 )
 
 data class PagingState(
@@ -94,7 +97,9 @@ class EventsQueryEngine(
     suspend fun handle(
         input: String,
         showFilterLine: Boolean = true,
-        weekStart: String = "Monday"
+        weekStart: String = "Monday",
+        datasetOverride: String? = null,
+        force: Boolean = false
     ): BrainReply? = withContext(Dispatchers.IO) {
         val trimmed = input.trim()
         if (trimmed.isBlank()) return@withContext null
@@ -110,7 +115,7 @@ class EventsQueryEngine(
                     AliasMapEntity(alias = clar.ambiguousWord, canonical = choice.canonicalValue, category = choice.column)
                 ))
                 // Re-run the query with this resolved alias
-                return@withContext executeQuery(clar.originalQuery, showFilterLine, weekStart)
+                return@withContext executeQuery(clar.originalQuery, showFilterLine, weekStart, clar.datasetOverride)
             } else if (trimmed.equals("cancel", ignoreCase = true) || trimmed.equals("no", ignoreCase = true)) {
                 pendingClarification = null
                 return@withContext BrainReply.Text("Clarification cancelled.")
@@ -123,9 +128,9 @@ class EventsQueryEngine(
             return@withContext executePaging(paging, showFilterLine)
         }
 
-        if (!isQueryCandidate(trimmed)) return@withContext null
+        if (!force && !isQueryCandidate(trimmed)) return@withContext null
 
-        executeQuery(trimmed, showFilterLine, weekStart)
+        executeQuery(trimmed, showFilterLine, weekStart, datasetOverride)
     }
 
     private fun resolveClarificationChoice(input: String, clar: PendingClarification): ClarificationOption? {
@@ -144,7 +149,8 @@ class EventsQueryEngine(
     private suspend fun executeQuery(
         input: String,
         showFilterLine: Boolean,
-        weekStart: String
+        weekStart: String,
+        datasetOverride: String? = null
     ): BrainReply? {
         val now = nowProvider()
         val zone = now.zone
@@ -154,13 +160,13 @@ class EventsQueryEngine(
         val cleanedText = timeResult.cleanedText
         val timeRange = timeResult.range
 
-        // Choose dataset spec
+        // Choose dataset spec from dataset concept labels (JSON annotation file), never per-feature phrases.
         val lower = input.lowercase(Locale.ROOT)
-        val isActivity = lower.contains("mic error") || lower.contains("listener") ||
-            lower.contains("alarm fail") || lower.contains("gap") ||
-            (lower.contains("alarm") && (lower.contains("fail") || lower.contains("why") || lower.contains("error")))
-
-        val spec = if (isActivity) DatasetSpec.APP_ACTIVITY else DatasetSpec.EVENTS
+        val spec = DatasetSpec.ALL.firstOrNull { it.name == datasetOverride } ?: run {
+            val evidence = Router.collectEvidence(input, now, weekStart)
+            val chosen = Router.chooseDataset(evidence)
+            DatasetSpec.ALL.firstOrNull { it.name == chosen } ?: DatasetSpec.EVENTS
+        }
 
         // Load aliases & event values for candidate linking
         val aliases = dao.allAliases()
@@ -211,7 +217,7 @@ class EventsQueryEngine(
             val distinctMatches = candidateMatches.distinctBy { "${it.dataset}:${it.column}:${it.canonicalValue}" }
             if (distinctMatches.size > 1) {
                 val numberedOptions = distinctMatches.mapIndexed { idx, opt -> opt.copy(id = idx + 1) }
-                pendingClarification = PendingClarification(input, wLower, numberedOptions)
+                pendingClarification = PendingClarification(input, wLower, numberedOptions, datasetOverride)
                 val optionsText = numberedOptions.joinToString("\n") { "${it.id}. ${it.label}" }
                 return BrainReply.Text("I found more than one match for \"$wLower\":\n$optionsText\nReply with 1 or 2 (or the name).")
             }
@@ -222,9 +228,9 @@ class EventsQueryEngine(
         val matchedWords = linked.map { it.matchedText.lowercase(Locale.ROOT) }.flatMap { it.split(" ") }.toSet()
         val leftoverTokens = words.filter { word ->
             val wLower = word.lowercase(Locale.ROOT).trimEnd('.', '?', '!', ',')
-            !ValueLinker.isStopword(wLower) && wLower !in matchedWords &&
-            wLower !in setOf("notification", "notifications", "text", "texts", "sms", "call", "calls", "message", "messages", "error", "errors")
-        }
+            wLower.length >= 3 && !ValueLinker.isStopword(wLower) && wLower !in matchedWords &&
+            wLower !in OPERATOR_WORDS && !ConceptLexicon.default.isConceptWord(wLower)
+        }.map { it.lowercase(Locale.ROOT).trimEnd('.', '?', '!', ',') }
 
         // Step (d): Determine return field & operators
         val explicitRead = lower.startsWith("give") || lower.startsWith("read") || lower.contains("give me all")
@@ -232,28 +238,33 @@ class EventsQueryEngine(
         var groupColumn: String? = null
         var sortAscending = false
 
+        val hasMost = Regex("\\b(most|top|busiest)\\b").containsMatchIn(lower)
         when {
-            lower.contains("who messaged") || (lower.startsWith("who") && lower.contains("most")) -> {
+            lower.startsWith("who") && hasMost -> {
                 returnField = ReturnField.MOST_FREQUENT
-                groupColumn = spec.senderColumn ?: "sender"
+                groupColumn = spec.senderColumn ?: spec.columns.firstOrNull { it.valueLinkable }?.name
             }
             lower.startsWith("who") -> {
                 returnField = ReturnField.SENDER
             }
-            lower.startsWith("when") || lower.startsWith("last time") -> {
+            lower.startsWith("when") || lower.startsWith("last time") || lower.startsWith("what time") -> {
                 returnField = ReturnField.TIME
             }
             lower.startsWith("which app") -> {
                 returnField = ReturnField.APP
             }
-            lower.startsWith("how many") || lower.startsWith("how much") || lower.startsWith("count") -> {
+            lower.startsWith("how many") || lower.startsWith("how much") || lower.startsWith("count") ||
+                lower.startsWith("number of") || lower.startsWith("total") -> {
                 returnField = ReturnField.COUNT
             }
-            lower.contains("most") || lower.contains("top") || lower.contains("busiest") -> {
+            hasMost -> {
                 returnField = ReturnField.MOST_FREQUENT
-                groupColumn = spec.senderColumn ?: spec.columns.firstOrNull { it.valueLinkable }?.name
+                groupColumn = when {
+                    Regex("\\bwhich app\\b|\\bapps?\\b").containsMatchIn(lower) && spec.appColumn != null -> spec.appColumn
+                    else -> spec.senderColumn ?: spec.columns.firstOrNull { it.valueLinkable }?.name
+                }
             }
-            lower.startsWith("first") || lower.startsWith("earliest") -> {
+            lower.startsWith("first") || lower.startsWith("earliest") || lower.startsWith("oldest") -> {
                 returnField = ReturnField.ROWS
                 sortAscending = true
             }
@@ -274,9 +285,7 @@ class EventsQueryEngine(
         if (groupColumn != null) {
             filterParts.add("group by $groupColumn")
         }
-        if (timeRange != null) {
-            filterParts.add("time = ${timeRange.label}")
-        }
+        filterParts.add("time = ${timeRange?.label ?: "all saved history"}")
         val filterSummary = filterParts.joinToString(", ")
 
         val plannedQuery = PlannedQuery(
@@ -349,12 +358,15 @@ class EventsQueryEngine(
                 queryRunner.query(sql, args.toTypedArray()).use { cursor ->
                     if (cursor.moveToFirst()) count = cursor.getInt(0)
                 }
-                val entityName = if (spec.name == "app_activity") "activity events" else "notifications"
-                val text = if (count == 0) {
-                    "No $entityName found${if (query.timeRange != null) " (${query.timeRange.label})" else ""}."
-                } else {
-                    "Found $count $entityName${if (query.timeRange != null) " (${query.timeRange.label})" else ""}."
+                val sourceValue = query.linkedValues.firstOrNull { it.column == "source" }?.canonicalValue
+                val entityName = when {
+                    spec.name == "app_activity" -> "activity events"
+                    sourceValue == "Messages/SMS" -> "texts"
+                    sourceValue == "Calls" -> "calls"
+                    else -> "notifications"
                 }
+                val rangeText = " (${query.timeRange?.label ?: "all saved history"})"
+                val text = if (count == 0) "No $entityName found$rangeText." else "Found $count $entityName$rangeText."
                 return@withTimeout formatWithFilter(text, query.filterSummary, showFilterLine)
             }
 
@@ -369,11 +381,17 @@ class EventsQueryEngine(
                         count = cursor.getInt(1)
                     }
                 }
+                val rangeText = " (${query.timeRange?.label ?: "all saved history"})"
                 val text = if (topVal == null || count == 0) {
-                    "No matching messages found${if (query.timeRange != null) " (${query.timeRange.label})" else ""}."
+                    "No matching items found$rangeText."
+                } else if (spec.name == DatasetSpec.EVENTS.name && grp == spec.senderColumn) {
+                    val app = query.linkedValues.firstOrNull { it.column == "app" }?.let { lv ->
+                        lv.canonicalValue.takeIf { '.' !in it } ?: lv.matchedText.replaceFirstChar { it.titlecase(Locale.ROOT) }
+                    }
+                    val onApp = if (app != null) " on $app" else ""
+                    "$topVal messaged you most$onApp with $count messages$rangeText."
                 } else {
-                    val app = query.linkedValues.firstOrNull { it.column == "app" }?.canonicalValue ?: "WhatsApp"
-                    "$topVal messaged you most on $app with $count messages${if (query.timeRange != null) " (${query.timeRange.label})" else ""}."
+                    "Most frequent $grp: $topVal with $count item${if (count == 1) "" else "s"}$rangeText."
                 }
                 return@withTimeout formatWithFilter(text, query.filterSummary, showFilterLine)
             }
@@ -386,7 +404,7 @@ class EventsQueryEngine(
                     if (cursor.moveToFirst()) eventTime = cursor.getLong(0)
                 }
                 val text = if (eventTime == null) {
-                    "No matching events found."
+                    "No matching events found (${query.timeRange?.label ?: "all saved history"})."
                 } else {
                     val timeAgo = formatTimeAgo(eventTime!!, now.toInstant().toEpochMilli())
                     val exactTime = DateTimeFormatter.ofPattern("EEE, MMM d 'at' h:mm a", Locale.US).format(Instant.ofEpochMilli(eventTime!!).atZone(zone))
@@ -404,7 +422,7 @@ class EventsQueryEngine(
                 queryRunner.query(sql, args.toTypedArray()).use { cursor ->
                     if (cursor.moveToFirst()) sender = cursor.getString(0)
                 }
-                val text = sender ?: "No matching sender found."
+                val text = if (sender == null) "No matching sender found." else "$sender (latest match, ${query.timeRange?.label ?: "all saved history"})."
                 return@withTimeout formatWithFilter(text, query.filterSummary, showFilterLine)
             }
 
@@ -414,7 +432,7 @@ class EventsQueryEngine(
                 queryRunner.query(sql, args.toTypedArray()).use { cursor ->
                     if (cursor.moveToFirst()) app = cursor.getString(0)
                 }
-                val text = app ?: "No matching app found."
+                val text = if (app == null) "No matching app found." else "$app (latest match, ${query.timeRange?.label ?: "all saved history"})."
                 return@withTimeout formatWithFilter(text, query.filterSummary, showFilterLine)
             }
 
@@ -427,12 +445,12 @@ class EventsQueryEngine(
                 }
 
                 if (totalCount == 0) {
-                    val emptyText = "No events found${if (query.timeRange != null) " (${query.timeRange.label})" else ""}."
+                    val emptyText = "No events found (${query.timeRange?.label ?: "all saved history"})."
                     return@withTimeout formatWithFilter(emptyText, query.filterSummary, showFilterLine)
                 }
 
                 // Query page of 10 rows (capped at 200 total)
-                val pageSize = 10
+                val pageSize = minOf(10, MAX_RESULT_ROWS - offset).coerceAtLeast(0)
                 val order = if (query.sortAscending) "ASC" else "DESC"
                 val rowsSql = "SELECT * FROM ${spec.viewName} $whereStr ORDER BY ${spec.timeColumn} $order LIMIT ? OFFSET ?"
                 val queryArgs = args.toMutableList().apply {
@@ -483,12 +501,12 @@ class EventsQueryEngine(
 
                 val sb = StringBuilder()
                 sb.append("Found $totalCount item${if (totalCount == 1) "" else "s"}")
-                if (query.timeRange != null) sb.append(" (${query.timeRange.label})")
+                sb.append(" (${query.timeRange?.label ?: "all saved history"})")
                 sb.append(":\n")
                 items.forEach { sb.append(it).append("\n") }
 
                 val nextOffset = offset + items.size
-                if (nextOffset < totalCount && nextOffset < 200) {
+                if (nextOffset < totalCount && nextOffset < MAX_RESULT_ROWS) {
                     sb.append("\nShowing $nextOffset of $totalCount. Reply 'more' for next items.")
                     pendingPaging = PagingState(query, nextOffset, totalCount)
                 } else {
@@ -510,6 +528,20 @@ class EventsQueryEngine(
         } else {
             BrainReply.Text(text)
         }
+    }
+
+    companion object {
+        /** Hard cap on rows a single question can page through. */
+        const val MAX_RESULT_ROWS = 200
+        /** Closed operator / question vocabulary that never becomes a free-text search term. */
+        val OPERATOR_WORDS = setOf(
+            "how", "many", "much", "count", "number", "total", "latest", "last", "recent", "recently", "newest",
+            "first", "earliest", "oldest", "most", "top", "busiest", "least", "fewest", "any", "anything", "anyone",
+            "anybody", "unread", "new", "unseen", "all", "every", "everything", "time", "times", "why", "where",
+            "did", "you", "ever", "please", "tell", "display", "find", "check", "also", "just", "can", "could",
+            "would", "will", "there", "been", "this", "that", "those", "these", "and", "or", "but", "not", "fetch",
+            "get", "got", "today", "yesterday", "week", "month", "mine", "myself", "whom", "whose", "own"
+        )
     }
 
     private fun formatTimeAgo(timeMillis: Long, nowMillis: Long): String {
