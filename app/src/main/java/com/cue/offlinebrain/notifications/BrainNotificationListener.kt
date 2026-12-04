@@ -77,7 +77,9 @@ object NotificationAccessState {
         if (lastDisconnected in 1 until now) {
             ActivityLog.logGap(lastDisconnected, now, "listener_offline")
         }
-        ActivityLog.log("listener_connected", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_OK, "Notification listener connected")
+        val gapText = if (lastDisconnected in 1 until now) " after a ${ListenerModePolicy.formatDuration(now - lastDisconnected)} gap" else ""
+        ActivityLog.log("listener_connected", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_OK,
+            "Notification listener connected$gapText; mode ${ListenerModeState.effective(context).let { "${it.mode.label} (${it.reason})" }}")
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong("listener_connected_at", now).apply()
         publish(context)
@@ -87,8 +89,8 @@ object NotificationAccessState {
         connected = false
         val now = System.currentTimeMillis()
         val lastConnected = lastConnectedAt(context)
-        val uptimeStr = if (lastConnected in 1 until now) " after ${now - lastConnected}ms uptime" else ""
-        ActivityLog.log("listener_disconnected", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_WARNING, "Notification listener disconnected$uptimeStr")
+        val uptime = if (lastConnected in 1 until now) " after ${ListenerModePolicy.formatDuration(now - lastConnected)} uptime" else ""
+        ActivityLog.log("listener_disconnected", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_WARNING, "Notification listener disconnected$uptime")
         val current = bindingMachine.snapshot()
         if (current.state != NotificationBindingMachine.State.UNBOUND) {
             bindingMachine.unbound(SystemClock.elapsedRealtime(), NotificationBindingMachine.UnbindReason.DISCONNECTED)
@@ -151,7 +153,7 @@ object NotificationAccessState {
 
     suspend fun testUnbindRebind(context: Context): String {
         if (!enabled(context)) return "Notification Access is off; Android cannot connect the listener."
-        if (NotificationListenerKeepAliveService.enabled(context)) return "Turn Always on off before testing an on-demand unbind."
+        if (ListenerModeState.alwaysConnected(context)) return "Switch Notification capture to On-demand before testing an on-demand unbind."
         if (connected) BrainNotificationListener.current?.releaseForTest()
         delay(300L)
         val rebound = ensureConnected(context, "user-test")
@@ -185,6 +187,10 @@ object NotificationAccessState {
 
     internal fun recordUnbind(context: Context, reason: NotificationBindingMachine.UnbindReason) {
         val nowElapsed = SystemClock.elapsedRealtime()
+        val connectedAt = lastConnectedAt(context)
+        val uptime = if (connectedAt > 0) " after ${ListenerModePolicy.formatDuration(System.currentTimeMillis() - connectedAt)} uptime" else ""
+        ActivityLog.log("listener_unbound", ActivityLog.SOURCE_LISTENER, ActivityLog.STATUS_OK,
+            "Listener released (${reason.name.lowercase().replace('_', '-')})$uptime")
         bindingMachine.unbound(nowElapsed, reason)
         val nowWall = System.currentTimeMillis()
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -279,7 +285,7 @@ class BrainNotificationListener : NotificationListenerService() {
     }
 
     internal fun releaseForBackground() {
-        if (NotificationListenerKeepAliveService.enabled(applicationContext)) return
+        if (ListenerModeState.alwaysConnected(applicationContext)) return
         val reason = NotificationAccessState.currentSnapshot().let {
             if (it.state == NotificationBindingMachine.State.ACTIVE) NotificationBindingMachine.UnbindReason.APP_BACKGROUND else null
         } ?: return
@@ -290,13 +296,13 @@ class BrainNotificationListener : NotificationListenerService() {
 
     private fun resetIdleTimer() {
         mainHandler.removeCallbacks(idleUnbind)
-        if (!NotificationAccessState.appForeground && !NotificationListenerKeepAliveService.enabled(applicationContext)) {
+        if (!NotificationAccessState.appForeground && !ListenerModeState.alwaysConnected(applicationContext)) {
             mainHandler.postDelayed(idleUnbind, IDLE_UNBIND_MILLIS)
         }
     }
 
     private fun checkIdleAndUnbind() {
-        val alwaysOn = NotificationListenerKeepAliveService.enabled(applicationContext)
+        val alwaysOn = ListenerModeState.alwaysConnected(applicationContext)
         val reason = NotificationAccessState.idleUnbindReason(SystemClock.elapsedRealtime(), alwaysOn)
         if (reason != null) performUnbind(reason)
         else if (!NotificationAccessState.appForeground && !alwaysOn && NotificationAccessState.connected) {

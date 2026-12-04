@@ -260,6 +260,11 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             val app = application as OfflineBrainApplication
             val prefs = app.settings.settings.first()
+            com.cue.offlinebrain.notifications.ListenerModeState.saveUserChoice(
+                this@MainActivity,
+                com.cue.offlinebrain.notifications.ListenerMode.parse(prefs.notificationCaptureMode),
+                prefs.listenerBatterySaver
+            )
             NotificationAccessState.appResumed(this@MainActivity, requestBinding = prefs.notificationLiveCaptureEnabled)
             com.cue.offlinebrain.phone.PhoneMirrorManager.onAppOpen(this@MainActivity)
         }
