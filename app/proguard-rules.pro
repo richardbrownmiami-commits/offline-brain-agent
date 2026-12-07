@@ -11,3 +11,6 @@
 -keepattributes SourceFile,LineNumberTable
 -dontwarn org.vosk.**
 -dontwarn com.tom_roush.pdfbox.**
+-keep class com.whl.quickjs.** { *; }
+-keepclassmembers class * implements com.whl.quickjs.wrapper.JSCallFunction { *; }
+-dontwarn java.awt.**

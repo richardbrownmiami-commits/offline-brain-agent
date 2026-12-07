@@ -35,6 +35,14 @@ import com.cue.offlinebrain.voice.VoiceSpeechOutput
 import com.cue.offlinebrain.router.QueryOperator
 import com.cue.offlinebrain.router.RouteDecision
 import com.cue.offlinebrain.router.Router
+import com.cue.offlinebrain.router.Evidence
+import com.cue.offlinebrain.script.RouteTarget
+import com.cue.offlinebrain.script.ScriptCommand
+import com.cue.offlinebrain.script.ScriptHandlers
+import com.cue.offlinebrain.script.ScriptMode
+import com.cue.offlinebrain.script.ScriptRoute
+import com.cue.offlinebrain.script.ScriptRuntime
+import com.cue.offlinebrain.script.ScriptSourceRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -85,6 +93,13 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             FaqEntity(5, "Can you summarize a PDF?", "Tap the attachment button to choose a PDF. Text pages and scanned pages can be summarized with source sentences.", "pdf summary document")
         ))
     }
+
+    /** QuickJS script handlers synced from GitHub; created on first use. */
+    val scripts: ScriptHandlers by lazy { ScriptRuntime.create(context, db) }
+    /** The last sentence the router handled, for "that's a web question" corrections. */
+    @Volatile private var lastRoutedSentence: String? = null
+    /** The last route correction saved in this session, for "forget that". */
+    @Volatile private var lastSavedRouteKey: String? = null
 
     @Volatile private var pendingDelete: BrainReply.NotificationDeleteConfirmation? = null
     @Volatile private var pendingDatasetChoice: String? = null
@@ -139,6 +154,8 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             val reply = eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart)
             if (reply != null) return reply
         }
+
+        ScriptCommand.parse(normalized)?.let { command -> return handleScriptCommand(command, prefs, onStep) }
 
         val followUp = notificationFollowUpKind(normalized)
         val previous = lastNotificationContext
@@ -222,17 +239,27 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             }
         }
 
-        val decision = withContext(Dispatchers.IO) {
-            val aliases = runCatching { db.dao().allAliases() }.getOrDefault(emptyList())
-            val values = com.cue.offlinebrain.events.DatasetSpec.ALL.associate { spec ->
-                spec.name to spec.columns.filter { it.valueLinkable }.associate { col ->
-                    col.name to runCatching { db.dao().valuesForColumn(spec.name, col.name) }.getOrDefault(emptyList())
-                }
-            }
-            Router.decide(normalized, java.time.ZonedDateTime.now(), prefs.weekStart, values, aliases)
-        }
+        val evidence = collectEvidence(normalized, prefs)
+        val decision = Router.decide(evidence)
         lastRouteDecision = decision
-        if (!nested) lastNotificationContext = null
+        if (!nested) {
+            lastNotificationContext = null
+            lastRoutedSentence = normalized
+        }
+
+        // A typed correction ("that's a web question") saved for this exact sentence wins over the router.
+        if (!nested) routeRuleFor(normalized)?.let { target -> return routeTo(target, normalized, evidence, prefs, onStep) }
+
+        // Script handlers marked "first" may answer before the built-in handler of the same route.
+        val scriptRoute = when (decision) {
+            is RouteDecision.Data -> ScriptRoute.DATA
+            is RouteDecision.Knowledge -> ScriptRoute.KNOWLEDGE
+            is RouteDecision.Chat -> ScriptRoute.CHAT
+            else -> null
+        }
+        if (scriptRoute != null && !nested) {
+            runScripts(evidence, scriptRoute, ScriptMode.FIRST, prefs)?.let { return it }
+        }
 
         return when (decision) {
             is RouteDecision.Data -> {
@@ -240,9 +267,10 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                 val parsed = NotificationQueryParser.parse(normalized)
                 if (prefersNotificationCard(decision, parsed)) handleNotificationQuestion(normalized, parsed)
                 else eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart, datasetOverride = decision.dataset, force = true)
-                    ?: BrainReply.Text("I couldn't build a safe query for that. Try naming a source, sender or time, such as ‘texts from Rahul this week’.")
+                    ?: runScripts(evidence, ScriptRoute.DATA, ScriptMode.FALLBACK, prefs)
+                    ?: BrainReply.Text("I couldn't build a safe query for that. Try naming a source, sender or time, such as ‘texts from Rahul this week’.$CORRECTION_HINT")
             }
-            is RouteDecision.Knowledge -> knowledgeReply(normalized, decision.topic, prefs, onStep)
+            is RouteDecision.Knowledge -> withScriptFallback(knowledgeReply(normalized, decision.topic, prefs, onStep), evidence, ScriptRoute.KNOWLEDGE, prefs, nested)
             is RouteDecision.Ask -> {
                 if (decision.options.isNotEmpty() && !nested) pendingDatasetChoice = normalized
                 BrainReply.Text(decision.question)
@@ -261,7 +289,126 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                 }
                 dispatch(normalized, allowWiki = false, onStep = onStep)
             }
-            is RouteDecision.Chat -> dispatch(normalized, allowWiki = false, onStep = onStep)
+            is RouteDecision.Chat -> withScriptFallback(dispatch(normalized, allowWiki = false, onStep = onStep), evidence, ScriptRoute.CHAT, prefs, nested)
+        }
+    }
+
+    private suspend fun collectEvidence(normalized: String, prefs: AppSettings): Evidence = withContext(Dispatchers.IO) {
+        val aliases = runCatching { db.dao().allAliases() }.getOrDefault(emptyList()).filter { it.category != ROUTE_CATEGORY }
+        val values = com.cue.offlinebrain.events.DatasetSpec.ALL.associate { spec ->
+            spec.name to spec.columns.filter { it.valueLinkable }.associate { col ->
+                col.name to runCatching { db.dao().valuesForColumn(spec.name, col.name) }.getOrDefault(emptyList())
+            }
+        }
+        Router.collectEvidence(normalized, java.time.ZonedDateTime.now(), prefs.weekStart, values, aliases)
+    }
+
+    /** Runs matching script handlers; null when none is installed, matches or answers. */
+    private suspend fun runScripts(evidence: Evidence, route: ScriptRoute, mode: ScriptMode, prefs: AppSettings): BrainReply? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val handlers = scripts.candidates(evidence, route, mode)
+                if (handlers.isEmpty()) null
+                else scripts.tryHandlers(handlers, evidence, route, prefs.weekStart, prefs.showFilterLine)?.let { BrainReply.Text(it.text) }
+            }.getOrElse { error -> CrashLog.record("SCRIPTS", "script handlers failed", error); null }
+        }
+
+    /** When a built-in handler could not answer, give fallback scripts a turn, then offer the typed correction. */
+    private suspend fun withScriptFallback(reply: BrainReply, evidence: Evidence, route: ScriptRoute, prefs: AppSettings, nested: Boolean): BrainReply {
+        val text = (reply as? BrainReply.Text)?.text ?: return reply
+        val notAnswered = NOT_ANSWERED_PREFIXES.any { text.startsWith(it) }
+        if (!notAnswered || nested) return reply
+        runScripts(evidence, route, ScriptMode.FALLBACK, prefs)?.let { return it }
+        return BrainReply.Text(text + CORRECTION_HINT)
+    }
+
+    private suspend fun routeRuleFor(normalized: String): RouteTarget? = withContext(Dispatchers.IO) {
+        val key = LearnedPhraseMatcher.normalize(normalized)
+        if (key.isBlank()) return@withContext null
+        runCatching { db.dao().aliasFor(key, ROUTE_CATEGORY) }.getOrNull()?.canonical?.let(RouteTarget::decode)
+    }
+
+    /** Answers a sentence through the route the user chose. */
+    private suspend fun routeTo(target: RouteTarget, normalized: String, evidence: Evidence, prefs: AppSettings, onStep: (String) -> Unit): BrainReply {
+        return when (target) {
+            is RouteTarget.Script -> {
+                val handler = scripts.manifest()?.handler(target.id)
+                    ?: return BrainReply.Text("Script ${target.id} isn't installed. Type ‘update scripts’, or ‘forget that’ to drop this route.")
+                if (handler.id in scripts.disabled()) return BrainReply.Text("Script ${handler.id} is turned off. Type ‘enable script ${handler.id}’.")
+                withContext(Dispatchers.IO) {
+                    scripts.tryHandlers(listOf(handler), evidence, ScriptRoute.ANY, prefs.weekStart, prefs.showFilterLine)
+                }?.let { BrainReply.Text(it.text) }
+                    ?: BrainReply.Text("Script ${handler.id} didn't answer that. Type ‘scripts status’ for the last error.")
+            }
+            is RouteTarget.Builtin -> when (target.route) {
+                ScriptRoute.DATA -> {
+                    val dataset = Router.chooseDataset(evidence) ?: com.cue.offlinebrain.events.DatasetSpec.EVENTS.name
+                    if (dataset == com.cue.offlinebrain.events.DatasetSpec.EVENTS.name) wakeListenerForQuestion(prefs)
+                    runScripts(evidence, ScriptRoute.DATA, ScriptMode.FIRST, prefs)
+                        ?: eventsEngine.handle(normalized, prefs.showFilterLine, prefs.weekStart, datasetOverride = dataset, force = true)
+                        ?: runScripts(evidence, ScriptRoute.DATA, ScriptMode.FALLBACK, prefs)
+                        ?: BrainReply.Text("I couldn't build a safe query for that. Try naming a source, sender or time.")
+                }
+                ScriptRoute.WEB -> webReply(evidence, prefs)
+                ScriptRoute.KNOWLEDGE -> {
+                    val topic = (Router.decide(evidence) as? RouteDecision.Knowledge)?.topic ?: evidence.body
+                    withScriptFallback(knowledgeReply(normalized, topic, prefs, onStep), evidence, ScriptRoute.KNOWLEDGE, prefs, nested = false)
+                }
+                ScriptRoute.CHAT, ScriptRoute.ANY -> dispatch(normalized, allowWiki = false, onStep = onStep)
+            }
+        }
+    }
+
+    private suspend fun webReply(evidence: Evidence, prefs: AppSettings): BrainReply {
+        val handlers = withContext(Dispatchers.IO) { runCatching { scripts.forRoute(evidence, ScriptRoute.WEB) }.getOrDefault(emptyList()) }
+        if (handlers.isEmpty()) {
+            return BrainReply.Text("No web-search script is installed yet. Type ‘update scripts’ to download the scripts, then ask again.")
+        }
+        return withContext(Dispatchers.IO) { scripts.tryHandlers(handlers, evidence, ScriptRoute.WEB, prefs.weekStart, prefs.showFilterLine) }
+            ?.let { BrainReply.Text(it.text) }
+            ?: BrainReply.Text("The web-search script couldn't answer that (no connection, or nothing found). Type ‘scripts status’ for details.")
+    }
+
+    private suspend fun handleScriptCommand(command: ScriptCommand, prefs: AppSettings, onStep: (String) -> Unit): BrainReply = when (command) {
+        ScriptCommand.ListScripts -> BrainReply.Text(withContext(Dispatchers.IO) { scripts.listText() })
+        ScriptCommand.Status -> BrainReply.Text(withContext(Dispatchers.IO) { scripts.statusText() })
+        ScriptCommand.Update -> {
+            onStep("Downloading scripts")
+            BrainReply.Text(withContext(Dispatchers.IO) { scripts.sync() })
+        }
+        ScriptCommand.Rollback -> BrainReply.Text(withContext(Dispatchers.IO) { scripts.rollback() })
+        is ScriptCommand.SetEnabled -> BrainReply.Text(withContext(Dispatchers.IO) { scripts.setEnabled(command.id, command.enabled) })
+        is ScriptCommand.Source -> BrainReply.Text(withContext(Dispatchers.IO) { scripts.setSource(ScriptSourceRef(command.owner, command.repo, command.branch)) })
+        is ScriptCommand.WebSearch -> webReply(collectEvidence(command.query, prefs), prefs)
+        ScriptCommand.Forget -> {
+            val key = lastSavedRouteKey
+            if (key == null) BrainReply.Text("There's no route correction from this session to forget.")
+            else {
+                withContext(Dispatchers.IO) { db.dao().deleteAlias(key, ROUTE_CATEGORY) }
+                lastSavedRouteKey = null
+                ActivityLog.log("route_rule_removed", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, "")
+                BrainReply.Text("Forgotten. ‘$key’ goes back to the normal route.")
+            }
+        }
+        is ScriptCommand.Correct -> {
+            val sentence = lastRoutedSentence
+            val target = command.target
+            when {
+                sentence == null -> BrainReply.Text("There's no earlier question to re-route. Ask it first, then tell me where it belongs.")
+                target is RouteTarget.Script && scripts.manifest()?.handler(target.id) == null ->
+                    BrainReply.Text("There is no installed script called ${target.id}. Type ‘scripts’ to see them.")
+                else -> {
+                    val key = LearnedPhraseMatcher.normalize(sentence)
+                    withContext(Dispatchers.IO) {
+                        db.dao().insertAliases(listOf(AliasMapEntity(alias = key, canonical = target.encode(), category = ROUTE_CATEGORY)))
+                    }
+                    lastSavedRouteKey = key
+                    ActivityLog.log("route_rule_saved", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, target.encode())
+                    val answer = routeTo(target, sentence, collectEvidence(sentence, prefs), prefs, onStep)
+                    val note = "Saved: ‘$sentence’ now goes to ${target.label()}. Type ‘forget that’ to undo."
+                    if (answer is BrainReply.Text) BrainReply.Text("$note\n\n${answer.text}") else answer
+                }
+            }
         }
     }
 
@@ -919,4 +1066,15 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     }
 
     private fun looksLikeWebUrl(value: String) = value.startsWith("http://", true) || value.startsWith("https://", true)
+
+    companion object {
+        /** alias_map category holding typed route corrections (exact normalised sentence -> route). */
+        const val ROUTE_CATEGORY = "route"
+        private const val CORRECTION_HINT = "\nIf this belongs somewhere else, reply ‘that's a web question’ (or data, knowledge, chat)."
+        private val NOT_ANSWERED_PREFIXES = listOf(
+            "I don't know how to handle that with my local rules",
+            "I don't know, and Wikipedia could not provide",
+            "Tell me what topic to look up"
+        )
+    }
 }
