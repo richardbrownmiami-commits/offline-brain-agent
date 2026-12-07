@@ -23,6 +23,7 @@ object ActivityLog {
     const val SOURCE_SMS = "Sms"
     const val SOURCE_CALLS = "Calls"
     const val SOURCE_STORAGE = "Storage"
+    const val SOURCE_SCRIPT = "Script"
 
     // Allowed status vocabulary
     const val STATUS_OK = "ok"

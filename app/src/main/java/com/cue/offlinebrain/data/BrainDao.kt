@@ -195,6 +195,9 @@ interface BrainDao {
     @Query("SELECT value FROM event_values WHERE dataset = :dataset AND `column` = :column ORDER BY count DESC LIMIT 500") suspend fun valuesForColumn(dataset: String, column: String): List<String>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAliases(aliases: List<AliasMapEntity>)
     @Query("SELECT * FROM alias_map") suspend fun allAliases(): List<AliasMapEntity>
+    @Query("SELECT * FROM alias_map WHERE category = :category") suspend fun aliasesInCategory(category: String): List<AliasMapEntity>
+    @Query("SELECT * FROM alias_map WHERE category = :category AND alias = :alias LIMIT 1") suspend fun aliasFor(alias: String, category: String): AliasMapEntity?
+    @Query("DELETE FROM alias_map WHERE category = :category AND alias = :alias") suspend fun deleteAlias(alias: String, category: String)
 
     // Events view query
     @Query("SELECT * FROM events ORDER BY time DESC LIMIT 200") suspend fun recentEvents(): List<EventView>

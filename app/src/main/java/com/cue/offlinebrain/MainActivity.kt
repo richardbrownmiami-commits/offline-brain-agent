@@ -267,6 +267,10 @@ class MainActivity : FragmentActivity() {
             )
             NotificationAccessState.appResumed(this@MainActivity, requestBinding = prefs.notificationLiveCaptureEnabled)
             com.cue.offlinebrain.phone.PhoneMirrorManager.onAppOpen(this@MainActivity)
+            // Script handlers: after the user typed "update scripts" once, check GitHub at most every 6 hours.
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { app.repository.scripts.let { if (it.shouldAutoSync()) it.sync() } }
+            }
         }
         brainViewModel.refreshAccessibilityStatus()
         com.cue.offlinebrain.data.AppLockLifecycle.noteActivityResumed()

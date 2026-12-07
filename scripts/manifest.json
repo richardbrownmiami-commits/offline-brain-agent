@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "handlers": [
+    {
+      "id": "busiest_hour",
+      "file": "busiest_hour.js",
+      "version": 1,
+      "sha256": "44e75d3d5910909c5f1b2eaa603d0c173b83b5e4ec63567b7c75caca1a394d07",
+      "description": "Busiest hour or weekday for notifications, texts or calls.",
+      "mode": "first",
+      "routes": [
+        "data",
+        "chat"
+      ],
+      "priority": 10,
+      "match": {
+        "anyWords": [
+          "what time",
+          "which hour",
+          "what hour",
+          "busiest hour",
+          "which day",
+          "what day",
+          "busiest day",
+          "weekday"
+        ],
+        "noneWords": [
+          "who",
+          "last hour",
+          "past hour"
+        ],
+        "operators": [
+          "most"
+        ]
+      },
+      "network": false
+    },
+    {
+      "id": "web_search",
+      "file": "web_search.js",
+      "version": 1,
+      "sha256": "114e49ce8380225e44a29024b95ab0751c0269ed8b580e563878343bdc3908d0",
+      "description": "Web answers (DuckDuckGo, then Wikipedia) for sentences you route to the web.",
+      "mode": "fallback",
+      "routes": [
+        "web"
+      ],
+      "priority": 0,
+      "match": {},
+      "network": true
+    }
+  ]
+}

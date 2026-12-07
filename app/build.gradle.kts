@@ -39,8 +39,8 @@ android {
         applicationId = "com.cue.offlinebrain"
         minSdk = 30
         targetSdk = 30
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 7
+        versionName = "1.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("armeabi-v7a") }
         buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitCommitHash\"")
@@ -126,6 +126,8 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("com.jakewharton.timber:timber:5.0.1")
+    // QuickJS (about 1 MB per ABI) for script handlers synced from GitHub; armeabi-v7a only after abiFilters.
+    implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
