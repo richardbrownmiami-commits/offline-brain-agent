@@ -51,7 +51,20 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.io.IOException
 
-class BrainRepository(private val context: Context, private val db: BrainDatabase, val settings: SettingsStore, val eventsEngine: EventsQueryEngine = EventsQueryEngine(db)) {
+/**
+ * @param sandbox true only for the Diagnostics question self-test: the repository then answers from its own
+ *   (fake, in-memory) database and never rings alarms, opens apps, changes volume, goes online, runs add-on
+ *   scripts, speaks, or writes to the real settings and activity log. Real chat always uses sandbox = false.
+ * @param prefsOverride fixed settings for the self-test, so its answers don't depend on the user's settings.
+ */
+class BrainRepository(
+    private val context: Context,
+    private val db: BrainDatabase,
+    val settings: SettingsStore,
+    val eventsEngine: EventsQueryEngine = EventsQueryEngine(db),
+    private val sandbox: Boolean = false,
+    private val prefsOverride: AppSettings? = null
+) {
     val messages: Flow<List<MessageEntity>> = db.dao().observeLatestMessages()
     val notes: Flow<List<NoteEntity>> = db.dao().observeNotes()
     private val engine = IntentEngine()
@@ -84,6 +97,22 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         val latestNotificationId: Long? = null
     )
 
+    private suspend fun currentPrefs(): AppSettings = prefsOverride ?: settings.settings.first()
+
+    private suspend fun rememberContext(intent: String, city: String = "", alarmRequest: String = "") {
+        if (!sandbox) settings.rememberContext(intent, city, alarmRequest)
+    }
+
+    private fun log(activity: String, source: String, status: String, detail: String) {
+        if (!sandbox) ActivityLog.log(activity, source, status, detail)
+    }
+
+    /** Online lookups are skipped in the self-test so it stays offline, fast and repeatable. */
+    private inline fun online(what: String, fetch: () -> String): String =
+        if (sandbox) "$SELF_TEST_SKIPPED online $what lookup (the self-test stays offline)." else fetch()
+
+    private fun scheduleAlarm(alarm: AlarmEntity): Boolean = if (sandbox) true else AlarmScheduler.schedule(context, alarm)
+
     suspend fun seedFaqs() {
         db.dao().seedFaqs(listOf(
             FaqEntity(1, "What can you do?", "I can answer simple help questions, fetch weather, headlines, currency rates and Wikipedia summaries, create exact alarms, save notes, and—if you enable Accessibility—perform basic taps and app launches. I use rules stored on the phone.", "help skills capabilities"),
@@ -109,7 +138,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         val normalized = text.trim()
         if (normalized.isBlank()) return BrainReply.Text("Type a request and I'll try a matching local skill.")
 
-        val prefs = settings.settings.first()
+        val prefs = currentPrefs()
 
         // Typed YES confirms the last delete request; anything else cancels it.
         pendingDelete?.let { pending ->
@@ -155,7 +184,10 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             if (reply != null) return reply
         }
 
-        ScriptCommand.parse(normalized)?.let { command -> return handleScriptCommand(command, prefs, onStep) }
+        ScriptCommand.parse(normalized)?.let { command ->
+            if (sandbox) return BrainReply.Text("$SELF_TEST_SKIPPED script command (add-on scripts are not part of the self-test).")
+            return handleScriptCommand(command, prefs, onStep)
+        }
 
         val followUp = notificationFollowUpKind(normalized)
         val previous = lastNotificationContext
@@ -208,7 +240,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         val deletedAt = System.currentTimeMillis()
         db.dao().softDeleteNotifications(ids, deletedAt)
         lastChatDelete = ids to deletedAt
-        ActivityLog.log("notifications_deleted", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, "Deleted ${ids.size} notification(s) after typed YES")
+        log("notifications_deleted", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, "Deleted ${ids.size} notification(s) after typed YES")
         BrainReply.Text("Deleted ${ids.size} notification(s). Type UNDO within 10 seconds to restore them.")
     }
 
@@ -305,7 +337,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
 
     /** Runs matching script handlers; null when none is installed, matches or answers. */
     private suspend fun runScripts(evidence: Evidence, route: ScriptRoute, mode: ScriptMode, prefs: AppSettings): BrainReply? =
-        withContext(Dispatchers.IO) {
+        if (sandbox) null else withContext(Dispatchers.IO) {
             runCatching {
                 val handlers = scripts.candidates(evidence, route, mode)
                 if (handlers.isEmpty()) null
@@ -360,6 +392,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     }
 
     private suspend fun webReply(evidence: Evidence, prefs: AppSettings): BrainReply {
+        if (sandbox) return BrainReply.Text("$SELF_TEST_SKIPPED web search (the self-test stays offline).")
         val handlers = withContext(Dispatchers.IO) { runCatching { scripts.forRoute(evidence, ScriptRoute.WEB) }.getOrDefault(emptyList()) }
         if (handlers.isEmpty()) {
             return BrainReply.Text("No web-search script is installed yet. Type ‘update scripts’ to download the scripts, then ask again.")
@@ -386,7 +419,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             else {
                 withContext(Dispatchers.IO) { db.dao().deleteAlias(key, ROUTE_CATEGORY) }
                 lastSavedRouteKey = null
-                ActivityLog.log("route_rule_removed", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, "")
+                log("route_rule_removed", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, "")
                 BrainReply.Text("Forgotten. ‘$key’ goes back to the normal route.")
             }
         }
@@ -403,7 +436,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                         db.dao().insertAliases(listOf(AliasMapEntity(alias = key, canonical = target.encode(), category = ROUTE_CATEGORY)))
                     }
                     lastSavedRouteKey = key
-                    ActivityLog.log("route_rule_saved", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, target.encode())
+                    log("route_rule_saved", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, target.encode())
                     val answer = routeTo(target, sentence, collectEvidence(sentence, prefs), prefs, onStep)
                     val note = "Saved: ‘$sentence’ now goes to ${target.label()}. Type ‘forget that’ to undo."
                     if (answer is BrainReply.Text) BrainReply.Text("$note\n\n${answer.text}") else answer
@@ -428,7 +461,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
 
     /** In On-demand mode a data question rebinds the listener (bounded 3-second wait) before querying. */
     private suspend fun wakeListenerForQuestion(prefs: AppSettings) {
-        if (!prefs.notificationLiveCaptureEnabled) return
+        if (sandbox || !prefs.notificationLiveCaptureEnabled) return
         if (NotificationAccessState.enabled(context) && !NotificationAccessState.connected) {
             val reconnected = NotificationAccessState.ensureConnected(context, "chat-question")
             if (!reconnected) CrashLog.record("NOTIFICATIONS", "question rebind wait expired; querying saved rows")
@@ -449,7 +482,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
         if (faq != null) return BrainReply.Text(faq)
         if (topic.isBlank()) return BrainReply.Text("Tell me what topic to look up.")
         return BrainReply.Text(withContext(Dispatchers.IO) {
-            runCatching { publicSkills.wikipedia(topic) }.getOrElse { "I don't know, and Wikipedia could not provide a usable answer for ‘$topic’." }
+            runCatching { online("Wikipedia") { publicSkills.wikipedia(topic) } }.getOrElse { "I don't know, and Wikipedia could not provide a usable answer for ‘$topic’." }
         })
     }
 
@@ -468,10 +501,12 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     private suspend fun dispatch(normalized: String, allowWiki: Boolean, onStep: (String) -> Unit): BrainReply {
         val volumeCommand = VolumeCommandParser.parse(normalized)
         if (volumeCommand != VolumeCommand.NotCommand) {
+            if (sandbox && volumeCommand != VolumeCommand.Read) return BrainReply.Text("$SELF_TEST_WOULD_RUN volume change ($normalized)")
             val result = withContext(Dispatchers.Main) { DeviceStatusProvider.applyVolumeCommand(context, volumeCommand) }
             return if (volumeCommand == VolumeCommand.Read) deviceStatusCard("Media volume", result) else BrainReply.Text(result)
         }
         DeviceStatusProvider.classify(normalized)?.let { request ->
+            if (sandbox && request !in READ_ONLY_STATUS_REQUESTS) return BrainReply.Text("$SELF_TEST_WOULD_RUN device change ($normalized)")
             val result = withContext(Dispatchers.Main) { DeviceStatusProvider.reply(context, request, normalized) }
             return if (request in READ_ONLY_STATUS_REQUESTS) deviceStatusCard(statusTitle(request), result) else BrainReply.Text(result)
         }
@@ -480,7 +515,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
 
     /** Kept for taught phrases, chains and macros: nested commands go through the same router. */
     private suspend fun handleLegacy(text: String, allowAutomation: Boolean, allowLearned: Boolean, onStep: (String) -> Unit): String {
-        val prefs = settings.settings.first()
+        val prefs = currentPrefs()
         val normalized = text.trim()
         if (normalized.isBlank()) return "Type a request and I'll try a matching local skill."
         val reply = route(normalized, prefs, allowAutomation, allowLearned, nested = true, onStep = onStep)
@@ -489,7 +524,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     }
 
     private suspend fun dispatchLegacy(text: String, allowWiki: Boolean, onStep: (String) -> Unit): String = withContext(Dispatchers.IO) {
-        val prefs = settings.settings.first()
+        val prefs = currentPrefs()
         val normalized = text.trim()
         if (normalized.isBlank()) return@withContext "Type a request and I'll try a matching local skill."
         smallTalkRouter.reply(normalized)?.let { return@withContext it }
@@ -511,7 +546,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             return@withContext if (answer.isBlank()) "I couldn't find enough readable text in the saved document to answer that." else
                 "From the saved document (extractive source sentences):\n$answer"
         }
-        if (looksLikeWebUrl(normalized)) return@withContext documents.web(normalized)
+        if (looksLikeWebUrl(normalized)) return@withContext online("web page") { documents.web(normalized) }
 
         val dryRun = normalized.startsWith("dry run ", ignoreCase = true)
         val commandText = if (dryRun) normalized.drop(8).trim() else normalized
@@ -522,6 +557,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                 val plan = parsed.plan ?: return@withContext "I couldn't make a safe plan for that command. Nothing was run."
                 if (dryRun) return@withContext "Planned steps (dry run — nothing was opened or changed):\n${plan.plainText()}"
                 onStep("Planning ${plan.actions.size} command step(s)")
+                if (sandbox) return@withContext "$SELF_TEST_WOULD_RUN\n${plan.plainText()}"
                 return@withContext DeviceActions.executeCompound(plan) { progress -> onStep(progress) }
             }
         }
@@ -533,15 +569,15 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             "help" -> "I can route clear requests to weather, RSS news, Wikipedia, currency, alarms, notes, PDF/web summaries, and basic accessibility actions. If a rule or source doesn't match, I'll say so."
             "weather" -> {
                 val city = match.city ?: prefs.defaultCity
-                settings.rememberContext("weather", city)
-                requestWithCache(WorkerCacheKeys.weather(city)) { publicSkills.weather(city) }
+                rememberContext("weather", city)
+                requestWithCache(WorkerCacheKeys.weather(city)) { online("weather") { publicSkills.weather(city) } }
             }
             "news" -> {
-                settings.rememberContext("news")
-                requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { publicSkills.headlines(prefs.newsFeed) }
+                rememberContext("news")
+                requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { online("news") { publicSkills.headlines(prefs.newsFeed) } }
             }
             "wiki" -> if (!allowWiki && !EXPLICIT_LOOKUP.containsMatchIn(request)) "I don't know how to handle that with my local rules. Try a built-in skill or add a trigger phrase in Settings."
-                else if (match.query.isNullOrBlank()) "Tell me what person or topic to look up, such as ‘who is Ada Lovelace’." else publicSkills.wikipedia(match.query)
+                else if (match.query.isNullOrBlank()) "Tell me what person or topic to look up, such as ‘who is Ada Lovelace’." else online("Wikipedia") { publicSkills.wikipedia(match.query) }
             "currency" -> {
                 val m = Regex("(?i)(?:(\\d+(?:\\.\\d+)?)\\s*)?([A-Z]{3})\\s+(?:to|in)\\s+([A-Z]{3})").find(request)
                     ?: Regex("(?i)convert\\s+(\\d+(?:\\.\\d+)?)\\s+([A-Z]{3})\\s+to\\s+([A-Z]{3})").find(request)
@@ -549,17 +585,17 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                     val amount = m.groupValues.getOrNull(1).orEmpty().takeIf { it.isNotBlank() }?.toDoubleOrNull() ?: 1.0
                     val from = m.groupValues.getOrNull(2).orEmpty()
                     val to = m.groupValues.getOrNull(3).orEmpty()
-                    if (from.isBlank() || to.isBlank()) "Try ‘convert 100 USD to INR’." else publicSkills.currency(from, to, amount)
+                    if (from.isBlank() || to.isBlank()) "Try ‘convert 100 USD to INR’." else online("currency") { publicSkills.currency(from, to, amount) }
                 }
             }
             "alarm" -> {
                 val slot = match.alarm ?: return@withContext "What time should I set it for? Try ‘set alarm for 7:30 am tomorrow’ or ‘remind me in 10 minutes’."
-                settings.rememberContext("alarm", alarmRequest = request)
+                rememberContext("alarm", alarmRequest = request)
                 val alarm = AlarmEntity(label = "Reminder: ${slot.label}", triggerAt = slot.triggerAtMillis, cron = slot.cron)
                 val id = db.dao().addAlarm(alarm)
-                val scheduled = AlarmScheduler.schedule(context, alarm.copy(id = id))
+                val scheduled = scheduleAlarm(alarm.copy(id = id))
                 val whenText = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(slot.triggerAtMillis)
-                val mirrorNote = if (scheduled && slot.cron == null && prefs.mirrorAlarmsToSystemClock)
+                val mirrorNote = if (scheduled && !sandbox && slot.cron == null && prefs.mirrorAlarmsToSystemClock)
                     withContext(Dispatchers.Main) { SystemClockAlarmMirror.addOneTime(context, slot.triggerAtMillis, alarm.label) } else ""
                 if (scheduled) "Reminder set for $whenText${if (slot.cron != null) " (repeats)" else ""}. Android will announce it with alarm sound and speech.$mirrorNote"
                 else "I saved the reminder for $whenText, but Android did not accept the alarm. Open Settings → Permissions checklist and check exact-alarm access and Xiaomi background settings."
@@ -571,15 +607,15 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                     "Saved a note: “${noteText.take(180)}”. It stays in the encrypted database on this device."
                 }
             }
-            "open_app", "tap" -> withContext(Dispatchers.Main) { DeviceActions.execute(request) }
+            "open_app", "tap" -> if (sandbox) "$SELF_TEST_WOULD_RUN $request" else withContext(Dispatchers.Main) { DeviceActions.execute(request) }
             "summary" -> {
                 val webUrl = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(request)?.value
-                if (webUrl != null) documents.web(webUrl) else "Tap the paperclip to choose a PDF, or paste a full web-page URL. Text and scanned PDF pages can be summarized locally."
+                if (webUrl != null) online("web page") { documents.web(webUrl) } else "Tap the paperclip to choose a PDF, or paste a full web-page URL. Text and scanned PDF pages can be summarized locally."
             }
             "custom" -> {
                 if (prefs.customApiUrl.isBlank()) "Your custom phrase matched, but there is no API URL saved yet. Add one in Settings." else {
                     val headers = settings.customApiHeaders().lines().mapNotNull { line -> val ix = line.indexOf(':'); if (ix > 0) line.substring(0, ix).trim() to line.substring(ix + 1).trim() else null }.toMap()
-                    requestWithCache(WorkerCacheKeys.customApi(prefs.customApiUrl, prefs.customJsonPath, headers)) { publicSkills.customGet(prefs.customApiUrl, headers, prefs.customJsonPath) }
+                    requestWithCache(WorkerCacheKeys.customApi(prefs.customApiUrl, prefs.customJsonPath, headers)) { online("custom API") { publicSkills.customGet(prefs.customApiUrl, headers, prefs.customJsonPath) } }
                 }
             }
             else -> {
@@ -608,10 +644,10 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     private suspend fun runTaughtPhrase(phrase: LearnedPhrase, text: String, prefs: AppSettings, onStep: (String) -> Unit): String = when (phrase.intent) {
         "weather" -> {
             val city = Regex("(?i)\\b(?:in|for|near)\\s+([\\p{L}][\\p{L} .'-]{1,35})").find(text)?.groupValues?.getOrNull(1)?.trim() ?: prefs.defaultCity
-            settings.rememberContext("weather", city)
-            requestWithCache(WorkerCacheKeys.weather(city)) { publicSkills.weather(city) }
+            rememberContext("weather", city)
+            requestWithCache(WorkerCacheKeys.weather(city)) { online("weather") { publicSkills.weather(city) } }
         }
-        "news" -> { settings.rememberContext("news"); requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { publicSkills.headlines(prefs.newsFeed) } }
+        "news" -> { rememberContext("news"); requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { online("news") { publicSkills.headlines(prefs.newsFeed) } } }
         "notifications" -> {
             val query = "what notifications did I get"
             handleNotificationQuestion(query, NotificationQueryParser.parse(query)).plainText
@@ -621,15 +657,15 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             val slot = request.alarm ?: return "I learned that phrase for alarms. Add a time, for example ‘${phrase.phrase} at 7 am’."
             val entity = AlarmEntity(label = "Reminder: ${slot.label}", triggerAt = slot.triggerAtMillis, cron = slot.cron)
             val id = db.dao().addAlarm(entity)
-            val scheduled = AlarmScheduler.schedule(context, entity.copy(id = id))
-            val mirrorNote = if (scheduled && slot.cron == null && prefs.mirrorAlarmsToSystemClock)
+            val scheduled = scheduleAlarm(entity.copy(id = id))
+            val mirrorNote = if (scheduled && !sandbox && slot.cron == null && prefs.mirrorAlarmsToSystemClock)
                 withContext(Dispatchers.Main) { SystemClockAlarmMirror.addOneTime(context, slot.triggerAtMillis, entity.label) } else ""
             if (scheduled) "Reminder set for ${java.text.DateFormat.getDateTimeInstance().format(slot.triggerAtMillis)}.$mirrorNote" else "Android did not accept that alarm. Check exact-alarm access."
         }
         "pdf" -> "I learned that phrase for PDFs. Tap the paperclip and choose a document to summarize."
         "morning" -> {
-            val weather = requestWithCache(WorkerCacheKeys.weather(prefs.defaultCity)) { publicSkills.weather(prefs.defaultCity) }
-            val news = requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { publicSkills.headlines(prefs.newsFeed) }
+            val weather = requestWithCache(WorkerCacheKeys.weather(prefs.defaultCity)) { online("weather") { publicSkills.weather(prefs.defaultCity) } }
+            val news = requestWithCache(WorkerCacheKeys.headlines(prefs.newsFeed)) { online("news") { publicSkills.headlines(prefs.newsFeed) } }
             "Morning check-in · weather for ${prefs.defaultCity}:\n$weather\n\nHeadlines:\n$news"
         }
         "open_app" -> {
@@ -694,7 +730,7 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
                         results += answer
                         answer
                     },
-                    speakText = { speech -> VoiceSpeechOutput.speakOnce(context, speech) },
+                    speakText = { speech -> if (sandbox) true else VoiceSpeechOutput.speakOnce(context, speech) },
                     onProgress = { progress -> onStep("${progress.macroName}: step ${progress.stepIndex + 1} of ${progress.stepCount}") },
                     onError = { error -> CrashLog.record("AUTOMATION", "learned typed macro step raised ${error.javaClass.simpleName}", error) }
                 )
@@ -726,8 +762,8 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
             is NotificationQueryParser.Outcome.Clarify -> return BrainReply.Text("I found more than one possible notification meaning (${outcome.candidates.sorted().joinToString(", ")}). Try naming one category, such as SMS, Chat, Calls, or Social.")
             is NotificationQueryParser.Outcome.Rejected -> return BrainReply.Text("I couldn't safely understand that notification request (${outcome.reason}). Try ‘show SMS notifications’, ‘read system notifications’, or ‘any new notifications’.")
         }
-        val prefs = settings.settings.first()
-        if (prefs.notificationLiveCaptureEnabled && NotificationAccessState.enabled(context) && !NotificationAccessState.connected) {
+        val prefs = currentPrefs()
+        if (!sandbox && prefs.notificationLiveCaptureEnabled && NotificationAccessState.enabled(context) && !NotificationAccessState.connected) {
             val reconnected = NotificationAccessState.ensureConnected(context, "chat-notification-query")
             if (!reconnected) CrashLog.record("NOTIFICATIONS", "chat query rebind wait expired; querying saved rows")
         }
@@ -1068,6 +1104,10 @@ class BrainRepository(private val context: Context, private val db: BrainDatabas
     private fun looksLikeWebUrl(value: String) = value.startsWith("http://", true) || value.startsWith("https://", true)
 
     companion object {
+        /** Prefixes the self-test uses to recognise replies where a real action or online lookup was skipped. */
+        const val SELF_TEST_WOULD_RUN = "[Self-test] Would run:"
+        const val SELF_TEST_SKIPPED = "[Self-test] Skipped"
+
         /** alias_map category holding typed route corrections (exact normalised sentence -> route). */
         const val ROUTE_CATEGORY = "route"
         private const val CORRECTION_HINT = "\nIf this belongs somewhere else, reply ‘that's a web question’ (or data, knowledge, chat)."
