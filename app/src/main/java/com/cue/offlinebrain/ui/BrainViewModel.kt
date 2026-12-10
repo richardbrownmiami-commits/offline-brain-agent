@@ -373,6 +373,41 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearVoiceStatus() { if (!_voiceRecording.value) _voiceStatus.value = null }
     fun clearVoiceTranscript() { _voiceTranscript.value = null }
 
+    data class SelfTestState(
+        val running: Boolean = false,
+        val done: Int = 0,
+        val total: Int = 0,
+        val current: String = "",
+        val summary: String = "",
+        val report: String = "",
+        val error: String = ""
+    )
+    private val _selfTest = MutableStateFlow(SelfTestState())
+    val selfTest = _selfTest.asStateFlow()
+    private var selfTestJob: Job? = null
+
+    /** Asks the app every self-test question against made-up data in a temporary database. Real data is never touched. */
+    fun runQuestionSelfTest() {
+        if (_selfTest.value.running) return
+        _selfTest.value = SelfTestState(running = true, total = com.cue.offlinebrain.selftest.SelfTestCases.all.size)
+        selfTestJob = viewModelScope.launch {
+            try {
+                val outcome = com.cue.offlinebrain.selftest.SelfTestRunner(getApplication(), app.settings).run { p ->
+                    _selfTest.value = _selfTest.value.copy(done = p.done, total = p.total, current = p.current)
+                }
+                _selfTest.value = SelfTestState(done = outcome.results.size, total = outcome.results.size, summary = outcome.summary, report = outcome.report)
+            } catch (cancelled: CancellationException) {
+                _selfTest.value = SelfTestState(error = "Self-test stopped.")
+                throw cancelled
+            } catch (error: Throwable) {
+                CrashLog.record("SELFTEST", "self-test failed", error)
+                _selfTest.value = SelfTestState(error = "Self-test could not finish: ${error.message ?: error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun stopQuestionSelfTest() { selfTestJob?.cancel() }
+
     fun runDiagnostics() {
         if (_diagnosticsRunning.value) return
         _diagnosticsRunning.value = true

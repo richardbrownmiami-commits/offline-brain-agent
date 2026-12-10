@@ -215,6 +215,8 @@ internal fun DiagnosticsScreen(feature: DiagnosticsViewModel, onBack: () -> Unit
     val voiceSettings by vm.settings.collectAsStateWithLifecycle()
     val speechSession by vm.speechSession.collectAsStateWithLifecycle()
     val micEvents by SpeechDiagnostics.eventFlow.collectAsStateWithLifecycle()
+    val selfTest by vm.selfTest.collectAsStateWithLifecycle()
+    var showSelfTestReport by remember { mutableStateOf(false) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.runVoiceDiagnostic() else vm.setToast("Microphone permission was not granted. Text features still work.")
     }
@@ -235,6 +237,45 @@ internal fun DiagnosticsScreen(feature: DiagnosticsViewModel, onBack: () -> Unit
                 if (running) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Run all diagnostics")
             }
             Button(onClick = { vm.scheduleTestAlarmIn30Seconds() }, modifier = Modifier.fillMaxWidth()) { Text("Test alarm in 30 seconds") }
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("Question self-test", fontWeight = FontWeight.SemiBold)
+                    Text("The app asks itself about ${com.cue.offlinebrain.selftest.SelfTestCases.all.size} questions about made-up calls, texts, notifications, alarms, reminders and notes, then reports which answers were right and what needs fixing. It uses a temporary test database: your real data is not read or changed, no alarm is set and nothing goes online.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                    if (selfTest.running) {
+                        Text("Asking ${selfTest.done + 1} of ${selfTest.total}: “${selfTest.current}”", fontSize = 12.sp, lineHeight = 17.sp)
+                        androidx.compose.material3.LinearProgressIndicator(progress = { if (selfTest.total == 0) 0f else selfTest.done.toFloat() / selfTest.total }, modifier = Modifier.fillMaxWidth())
+                        androidx.compose.material3.OutlinedButton(onClick = { vm.stopQuestionSelfTest() }, modifier = Modifier.fillMaxWidth()) { Text("Stop") }
+                    } else {
+                        Button(onClick = { vm.runQuestionSelfTest() }, modifier = Modifier.fillMaxWidth()) { Text("Run question self-test") }
+                    }
+                    if (selfTest.error.isNotBlank()) Text(selfTest.error, color = Color(0xFFFF8C94), fontSize = 12.sp)
+                    if (selfTest.summary.isNotBlank()) {
+                        Text(selfTest.summary, color = Teal, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        androidx.compose.material3.OutlinedButton(onClick = { showSelfTestReport = true }, modifier = Modifier.fillMaxWidth()) { Text("View self-test report") }
+                        androidx.compose.material3.OutlinedButton(onClick = {
+                            runCatching {
+                                val file = com.cue.offlinebrain.selftest.SelfTestRunner.reportFile(context)
+                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, "Offline Brain question self-test report")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    clipData = ClipData.newUri(context.contentResolver, "Self-test report", uri)
+                                }
+                                context.startActivity(Intent.createChooser(send, "Share self-test report"))
+                            }.onFailure { vm.setToast("Sharing is unavailable. Use Copy report instead: ${it.message ?: it.javaClass.simpleName}") }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Share self-test report") }
+                        androidx.compose.material3.OutlinedButton(onClick = {
+                            val clipboard = runCatching { context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager }.getOrNull()
+                            if (clipboard == null) vm.setToast("Clipboard service is unavailable. Use Share instead.")
+                            else runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("Offline Brain self-test", selfTest.report)) }
+                                .onSuccess { vm.setToast("Self-test report copied.") }
+                                .onFailure { vm.setToast("Could not copy the report: ${it.message ?: it.javaClass.simpleName}") }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Copy self-test report") }
+                    }
+                }
+            }
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Microphone test", fontWeight = FontWeight.SemiBold)
@@ -325,6 +366,12 @@ internal fun DiagnosticsScreen(feature: DiagnosticsViewModel, onBack: () -> Unit
             Text("Crash and system-event details are stored in a bounded local log. It excludes chat contents and credentials.", color = Muted, fontSize = 12.sp)
         }
     }
+    if (showSelfTestReport) AlertDialog(
+        onDismissRequest = { showSelfTestReport = false },
+        title = { Text("Question self-test report") },
+        text = { Text(selfTest.report, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { showSelfTestReport = false }) { Text("Close") } }
+    )
     if (showLog) AlertDialog(
         onDismissRequest = { showLog = false },
         title = { Text("Diagnostic log") },
