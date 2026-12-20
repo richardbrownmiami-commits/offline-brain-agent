@@ -227,6 +227,8 @@ internal fun ChatScreen(feature: ChatViewModel, settings: AppSettings) {
     val macroName by vm.recordingMacroName.collectAsStateWithLifecycle()
     val savedNotifications by vm.notificationHistory.collectAsStateWithLifecycle()
     val notificationDeleteUndo by vm.notificationDeleteUndo.collectAsStateWithLifecycle()
+    val searchSessionActive by vm.searchSessionActive.collectAsStateWithLifecycle()
+    var showSummary by rememberSaveable { mutableStateOf(false) }
     val notificationUnreadState = remember(savedNotifications) { savedNotifications.associate { it.id to it.isUnread } }
     var input by rememberSaveable { mutableStateOf("") }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
@@ -346,6 +348,7 @@ internal fun ChatScreen(feature: ChatViewModel, settings: AppSettings) {
         val lastIndex = messages.lastIndex + if (working) 1 else 0
         if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
     }
+    if (showSummary) DataSummaryDialog(onLoad = { window -> vm.dataSummary(window) }, onDismiss = { showSummary = false })
     Scaffold(
         containerColor = AppBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -389,6 +392,13 @@ internal fun ChatScreen(feature: ChatViewModel, settings: AppSettings) {
         topBar = {
             CenterAlignedTopAppBar(
                 title = { Text("Offline Brain", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { SearchSessionBadge(searchSessionActive) },
+                actions = {
+                    if (searchSessionActive) {
+                        androidx.compose.material3.TextButton(onClick = { vm.cancelSearchSession() }) { Text("Cancel", color = androidx.compose.ui.graphics.Color(0xFFFF6B6B)) }
+                    }
+                    androidx.compose.material3.TextButton(onClick = { showSummary = true }) { Text("Summary") }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = AppBackground)
             )
         },
@@ -890,4 +900,60 @@ private fun TypingIndicator(color: Color) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(color.copy(alpha = alpha)))
         }
     }
+}
+
+
+/** Green = a search session is open (fixed search words active). Red = normal chat. Shows status only. */
+@Composable
+private fun SearchSessionBadge(active: Boolean) {
+    val color = if (active) androidx.compose.ui.graphics.Color(0xFF2ECC71) else androidx.compose.ui.graphics.Color(0xFFE74C3C)
+    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).background(color, androidx.compose.foundation.shape.CircleShape))
+        Spacer(Modifier.width(6.dp))
+        Text(if (active) "Search on" else "Chat", color = color, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/** Summary button: grouped counts for a chosen time. Works any time; never starts or ends a search session. */
+@Composable
+private fun DataSummaryDialog(onLoad: suspend (com.cue.offlinebrain.session.TimeWindow) -> String, onDismiss: () -> Unit) {
+    val options = listOf("Last 2 h", "Last 5 h", "Today", "Yesterday", "Last 7 days")
+    var selected by rememberSaveable { mutableStateOf(1) }
+    var text by remember { mutableStateOf("Counting…") }
+    LaunchedEffect(selected) {
+        text = "Counting…"
+        val now = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val window = when (selected) {
+            0 -> com.cue.offlinebrain.session.TimeWindow.lastHours(now, 2, "last 2 hours")
+            1 -> com.cue.offlinebrain.session.TimeWindow.lastHours(now, 5, "last 5 hours")
+            2 -> com.cue.offlinebrain.session.TimeWindow(java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli(), now, "today")
+            3 -> com.cue.offlinebrain.session.TimeWindow.yesterday(now, zone)
+            else -> com.cue.offlinebrain.session.TimeWindow.lastHours(now, 24 * 7, "last 7 days")
+        }
+        text = runCatching { onLoad(window) }.getOrElse { "Couldn't count: ${it.message}" }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Summary") },
+        text = {
+            Column {
+                Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    options.forEachIndexed { index, label ->
+                        androidx.compose.material3.FilterChip(
+                            selected = selected == index,
+                            onClick = { selected = index },
+                            label = { Text(label) },
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    Text(text, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    )
 }

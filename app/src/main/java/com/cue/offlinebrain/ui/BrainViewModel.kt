@@ -94,6 +94,10 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
     val messages: StateFlow<List<MessageEntity>> = combine(repository.messages.map { it.asReversed() }, _temporaryMacroMessages) { saved, temporary ->
         (saved + temporary).takeLast(120)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** True while a chat search session is open (green badge + Cancel). */
+    val searchSessionActive: StateFlow<Boolean> = repository.searchSessionActive
+    fun cancelSearchSession() = repository.endSearchSession()
+    suspend fun dataSummary(window: com.cue.offlinebrain.session.TimeWindow): String = repository.dataSummary(window)
     val notes: StateFlow<List<NoteEntity>> = repository.notes.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val alarms: StateFlow<List<AlarmEntity>> = app.database.dao().observeAlarms().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val notificationHistory: StateFlow<List<NotificationEntity>> = app.database.dao().observeNotificationHistory().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

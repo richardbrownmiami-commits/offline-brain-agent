@@ -1,0 +1,438 @@
+package com.cue.offlinebrain.session
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** The kinds of saved data a search session can look at. */
+enum class SessionType(val label: String) {
+    NOTIFICATIONS("Notifications"), SMS("SMS"), CALLS("Calls"), ALARMS("Alarms"), REMINDERS("Reminders"), NOTES("Notes")
+}
+
+enum class CallKind(val label: String) { MISSED("Missed"), RECEIVED("Received"), DIALED("Dialed"), REJECTED("Rejected") }
+
+enum class SmsGroup(val label: String) { FINANCIAL("Financial"), PROMOTION("Promotion"), OTP("OTP"), CONTACTS("Contacts"), OTHER("Other") }
+
+/** What the answer should show. */
+enum class ShowMode { SUMMARY, LIST, READ, COUNT, WHO, WHEN, LATEST, FIRST }
+
+data class TimeWindow(val from: Long, val to: Long, val label: String) {
+    companion object {
+        const val HOUR = 3_600_000L
+        fun lastHours(now: Long, hours: Long, label: String = "last $hours h") = TimeWindow(now - hours * HOUR, now, label)
+        fun all(now: Long) = TimeWindow(0L, Long.MAX_VALUE, "all saved history")
+        fun yesterday(now: Long, zone: ZoneId): TimeWindow {
+            val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+            return dayWindow(today.minusDays(1), zone, "yesterday")
+        }
+        fun dayWindow(day: LocalDate, zone: ZoneId, label: String) =
+            TimeWindow(day.atStartOfDay(zone).toInstant().toEpochMilli(), day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1, label)
+    }
+}
+
+/** One saved row of any type, in one shape. */
+data class SessionItem(
+    val type: SessionType,
+    val time: Long,
+    val who: String,
+    val app: String,
+    val text: String,
+    val callKind: CallKind? = null,
+    val smsGroup: SmsGroup? = null,
+    val durationSec: Long? = null
+)
+
+/** The filters of the open search. Empty types = every type. Null time = the default (last 5 hours). */
+data class SessionFilters(
+    val types: Set<SessionType> = emptySet(),
+    val sender: String? = null,
+    val app: String? = null,
+    val callKind: CallKind? = null,
+    val smsGroup: SmsGroup? = null,
+    val words: List<String> = emptyList(),
+    val time: TimeWindow? = null,
+    val show: ShowMode = ShowMode.SUMMARY,
+    val page: Int = 0
+) {
+    fun describe(defaultLabel: String): String = buildList {
+        add(if (types.isEmpty()) "all data" else types.joinToString(" + ") { it.label.lowercase(Locale.ROOT) })
+        callKind?.let { add(it.label.lowercase(Locale.ROOT)) }
+        smsGroup?.let { add(it.label.lowercase(Locale.ROOT)) }
+        sender?.let { add("from $it") }
+        app?.let { add("in $it") }
+        if (words.isNotEmpty()) add("about ‘${words.joinToString(" ")}’")
+        add(time?.label ?: defaultLabel)
+    }.joinToString(" · ")
+}
+
+/** Where saved rows come from. The app reads the encrypted database; tests use a fake. */
+interface SessionData {
+    suspend fun items(type: SessionType, from: Long, to: Long): List<SessionItem>
+}
+
+/**
+ * Fixed word lists for a search session. No AI: every word below is written here, and only these words
+ * change the search. The lists only run while a session is open (or for a message that opens one).
+ */
+object SessionWords {
+    val TYPE_WORDS: Map<String, SessionType> = buildMap {
+        listOf("notification", "notifications", "notif", "notifs", "alerts").forEach { put(it, SessionType.NOTIFICATIONS) }
+        listOf("sms", "smses", "text", "texts", "texted").forEach { put(it, SessionType.SMS) }
+        listOf("call", "calls", "called", "calllog", "rang").forEach { put(it, SessionType.CALLS) }
+        listOf("alarm", "alarms").forEach { put(it, SessionType.ALARMS) }
+        listOf("reminder", "reminders").forEach { put(it, SessionType.REMINDERS) }
+        listOf("note", "notes", "memory", "memories").forEach { put(it, SessionType.NOTES) }
+    }
+    val CALL_WORDS: Map<String, CallKind> = buildMap {
+        listOf("missed", "unanswered").forEach { put(it, CallKind.MISSED) }
+        listOf("received", "incoming", "answered").forEach { put(it, CallKind.RECEIVED) }
+        listOf("dialed", "dialled", "outgoing").forEach { put(it, CallKind.DIALED) }
+        listOf("rejected", "declined", "blocked", "cut").forEach { put(it, CallKind.REJECTED) }
+    }
+    val SMS_GROUP_WORDS: Map<String, SmsGroup> = buildMap {
+        listOf("bank", "banking", "financial", "finance", "transaction", "transactions", "payment", "payments", "debit", "credit").forEach { put(it, SmsGroup.FINANCIAL) }
+        listOf("promotion", "promotions", "promotional", "promo", "promos", "offer", "offers", "ads", "marketing").forEach { put(it, SmsGroup.PROMOTION) }
+        listOf("otp", "otps").forEach { put(it, SmsGroup.OTP) }
+        listOf("contact", "contacts", "personal").forEach { put(it, SmsGroup.CONTACTS) }
+    }
+    val SHOW_WORDS: Map<String, ShowMode> = mapOf(
+        "read" to ShowMode.READ, "full" to ShowMode.READ, "open" to ShowMode.READ,
+        "count" to ShowMode.COUNT, "total" to ShowMode.COUNT,
+        "who" to ShowMode.WHO, "whom" to ShowMode.WHO,
+        "when" to ShowMode.WHEN,
+        "latest" to ShowMode.LATEST, "newest" to ShowMode.LATEST, "recent" to ShowMode.LATEST,
+        "first" to ShowMode.FIRST, "oldest" to ShowMode.FIRST, "earliest" to ShowMode.FIRST,
+        "list" to ShowMode.LIST,
+        "summary" to ShowMode.SUMMARY, "summarise" to ShowMode.SUMMARY, "summarize" to ShowMode.SUMMARY
+    )
+    /** Words that carry no filter on their own. */
+    val FILLER = setOf(
+        "check", "show", "tell", "me", "my", "the", "a", "an", "any", "all", "of", "for", "is", "are", "was", "were",
+        "i", "did", "do", "does", "have", "has", "had", "got", "get", "there", "it", "them", "those", "these", "that",
+        "this", "and", "or", "to", "please", "only", "just", "also", "now", "new", "message", "messages", "msg", "msgs",
+        "what", "which", "one", "ones", "s", "again", "too", "with", "at", "items", "data", "everything"
+    )
+    val PREPOSITIONS_WHO = setOf("from", "by", "sender", "of")
+    val PREPOSITIONS_APP = setOf("in", "on", "via", "app")
+    val PREPOSITIONS_WORD = setOf("about", "containing", "contains", "word", "mentioning", "saying")
+}
+
+/** Result of reading one message inside a session. */
+data class SessionUpdate(val filters: SessionFilters, val recognized: Boolean, val unknown: List<String>)
+
+object SessionParser {
+    private val NUMBER_WORDS = mapOf("one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "ten" to 10, "twelve" to 12)
+
+    fun normalize(text: String): String = text.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}\\s']"), " ").replace("'s ", " ").replace(Regex("\\s+"), " ").trim()
+
+    /**
+     * Applies [text] to [current]. A message that opens a session starts from empty filters; a follow-up keeps the
+     * old ones: a word for the same thing replaces it, a word for something new adds to it.
+     */
+    fun apply(
+        text: String,
+        current: SessionFilters,
+        now: Long,
+        zone: ZoneId,
+        knownNames: List<String>,
+        knownApps: List<String>
+    ): SessionUpdate {
+        var f = current.copy(page = 0)
+        var recognized = false
+        val unknown = mutableListOf<String>()
+        var s = " " + normalize(text) + " "
+
+        // Paging and resets first.
+        if (Regex(" (more|next) ").containsMatchIn(s) && s.trim().split(' ').size <= 3) {
+            return SessionUpdate(current.copy(page = current.page + 1), true, emptyList())
+        }
+        fun cut(r: Regex, block: (MatchResult) -> Unit) {
+            r.findAll(s).toList().forEach(block)
+            s = r.replace(s, " ")
+        }
+        cut(Regex(" (clear|reset) (filters?|all|search) | start over ")) { f = SessionFilters(types = f.types); recognized = true }
+        cut(Regex(" (any|all) apps? ")) { f = f.copy(app = null); recognized = true }
+        cut(Regex(" (anyone|anybody|everyone|everybody|any sender|all senders) ")) { f = f.copy(sender = null); recognized = true }
+        cut(Regex(" (any ?time|all ?time|all history|ever) ")) { f = f.copy(time = TimeWindow.all(now)); recognized = true }
+        cut(Regex(" (all types|all data|everything) ")) { f = f.copy(types = emptySet(), callKind = null, smsGroup = null); recognized = true }
+
+        // Time.
+        cut(Regex(" (?:in the |in )?(?:last|past) (\\d+|one|two|three|four|five|six|seven|ten|twelve)? ?(hours?|hrs?|h|minutes?|mins?|days?|weeks?) ")) { m ->
+            val n = m.groupValues[1].let { it.toLongOrNull() ?: NUMBER_WORDS[it]?.toLong() ?: 1L }
+            val unit = m.groupValues[2]
+            f = f.copy(time = when {
+                unit.startsWith("h") -> TimeWindow.lastHours(now, n, "last $n h")
+                unit.startsWith("m") -> TimeWindow(now - n * 60_000L, now, "last $n min")
+                unit.startsWith("d") -> TimeWindow.lastHours(now, n * 24, "last ${n * 24} h")
+                else -> TimeWindow.lastHours(now, n * 24 * 7, "last $n week${if (n == 1L) "" else "s"}")
+            }); recognized = true
+        }
+        cut(Regex(" today ")) { f = f.copy(time = TimeWindow.lastHours(now, 24, "today (last 24 h)")); recognized = true }
+        cut(Regex(" yesterday ")) { f = f.copy(time = TimeWindow.yesterday(now, zone)); recognized = true }
+        cut(Regex(" this week ")) { f = f.copy(time = TimeWindow.lastHours(now, 24 * 7, "last 7 days")); recognized = true }
+        cut(Regex(" this morning ")) {
+            val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+            f = f.copy(time = TimeWindow(day.atTime(5, 0).atZone(zone).toInstant().toEpochMilli(), day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli(), "this morning")); recognized = true
+        }
+        cut(Regex(" (tonight|this evening) ")) {
+            val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+            f = f.copy(time = TimeWindow(day.atTime(18, 0).atZone(zone).toInstant().toEpochMilli(), now, "this evening")); recognized = true
+        }
+        cut(Regex(" how many ")) { f = f.copy(show = ShowMode.COUNT); recognized = true }
+        cut(Regex(" (last one|last time|the last|last) ")) { f = f.copy(show = ShowMode.LATEST); recognized = true }
+        cut(Regex(" (show|read) (the )?(messages?|text|body|bodies) ")) { f = f.copy(show = ShowMode.READ); recognized = true }
+        cut(Regex(" (show|list) all ")) { f = f.copy(show = ShowMode.LIST); recognized = true }
+
+        val words = s.trim().split(' ').filter { it.isNotBlank() }
+        var i = 0
+        var newTypes: MutableSet<SessionType>? = null
+        fun addType(t: SessionType) { if (newTypes == null) newTypes = mutableSetOf(); newTypes!!.add(t) }
+        while (i < words.size) {
+            val w = words[i]
+            when {
+                w in SessionWords.TYPE_WORDS -> { addType(SessionWords.TYPE_WORDS.getValue(w)); recognized = true }
+                w in SessionWords.CALL_WORDS -> { f = f.copy(callKind = SessionWords.CALL_WORDS.getValue(w)); recognized = true }
+                w in SessionWords.SMS_GROUP_WORDS -> { f = f.copy(smsGroup = SessionWords.SMS_GROUP_WORDS.getValue(w)); recognized = true }
+                w in SessionWords.SHOW_WORDS -> { f = f.copy(show = SessionWords.SHOW_WORDS.getValue(w)); recognized = true }
+                w in SessionWords.PREPOSITIONS_WHO || w in SessionWords.PREPOSITIONS_APP || w in SessionWords.PREPOSITIONS_WORD -> {
+                    val phrase = takePhrase(words, i + 1)
+                    if (phrase.isEmpty()) { i++; continue }
+                    val value = phrase.joinToString(" ")
+                    val app = bestMatch(value, knownApps)
+                    val name = bestMatch(value, knownNames)
+                    when {
+                        w in SessionWords.PREPOSITIONS_WORD -> f = f.copy(words = (f.words + value).distinct())
+                        w in SessionWords.PREPOSITIONS_APP && w != "app" && phrase.size == 1 && phrase[0] in SessionWords.TYPE_WORDS -> addType(SessionWords.TYPE_WORDS.getValue(phrase[0]))
+                        w in SessionWords.PREPOSITIONS_APP || (app != null && name == null) -> f = f.copy(app = app ?: value)
+                        else -> f = f.copy(sender = name ?: value)
+                    }
+                    recognized = true
+                    i += 1 + phrase.size
+                    continue
+                }
+                w == "to" && i + 1 < words.size && f.callKind == CallKind.DIALED -> {
+                    val phrase = takePhrase(words, i + 1)
+                    if (phrase.isNotEmpty()) { f = f.copy(sender = bestMatch(phrase.joinToString(" "), knownNames) ?: phrase.joinToString(" ")); recognized = true; i += 1 + phrase.size; continue }
+                }
+                w in SessionWords.FILLER -> Unit
+                else -> {
+                    // A bare saved app or contact name: "whatsapp", "rahul".
+                    val app = bestMatch(w, knownApps, exactOnly = true)
+                    val name = bestMatch(w, knownNames, exactOnly = w.length < 5)
+                    when {
+                        app != null -> { f = f.copy(app = app); recognized = true }
+                        name != null -> { f = f.copy(sender = name); recognized = true }
+                        else -> unknown += w
+                    }
+                }
+            }
+            i++
+        }
+        newTypes?.let { f = f.copy(types = it) }
+        // A call word means calls; an SMS group word with no type means SMS.
+        if (f.callKind != null && f.types.isNotEmpty() && SessionType.CALLS !in f.types && newTypes != null) f = f.copy(callKind = null)
+        if (f.callKind != null && f.types.isEmpty()) f = f.copy(types = setOf(SessionType.CALLS))
+        if (f.smsGroup != null && f.types.isEmpty()) f = f.copy(types = setOf(SessionType.SMS))
+        return SessionUpdate(f, recognized, unknown)
+    }
+
+    private fun takePhrase(words: List<String>, from: Int): List<String> {
+        val out = mutableListOf<String>()
+        var j = from
+        while (j < words.size && out.size < 3) {
+            val w = words[j]
+            if (w in SessionWords.FILLER && out.isEmpty() && w in setOf("the", "my", "a")) { j++; continue }
+            if (w in SessionWords.TYPE_WORDS || w in SessionWords.CALL_WORDS || w in SessionWords.SHOW_WORDS ||
+                w in SessionWords.PREPOSITIONS_WHO || w in SessionWords.PREPOSITIONS_APP || w in SessionWords.PREPOSITIONS_WORD ||
+                w in SessionWords.FILLER || (w in SessionWords.SMS_GROUP_WORDS && out.isNotEmpty())) break
+            out += w
+            j++
+        }
+        return out
+    }
+
+    /** Exact (case-insensitive) beats a saved name that contains it, which beats a 1–2 letter typo. */
+    fun bestMatch(value: String, candidates: List<String>, exactOnly: Boolean = false): String? {
+        val v = value.lowercase(Locale.ROOT).trim()
+        if (v.length < 2) return null
+        candidates.firstOrNull { it.lowercase(Locale.ROOT) == v }?.let { return it }
+        if (exactOnly) return null
+        candidates.firstOrNull { c -> c.lowercase(Locale.ROOT).split(' ').any { it == v } }?.let { return it }
+        if (v.length >= 4) candidates.firstOrNull { c -> c.lowercase(Locale.ROOT).split(' ').any { typo(it, v) } }?.let { return it }
+        return null
+    }
+
+    private fun typo(a: String, b: String): Boolean {
+        if (kotlin.math.abs(a.length - b.length) > 1) return false
+        val max = if (minOf(a.length, b.length) < 6) 1 else 2
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]; dp[0] = i
+            for (j in 1..b.length) { val t = dp[j]; dp[j] = if (a[i - 1] == b[j - 1]) prev else 1 + minOf(prev, dp[j], dp[j - 1]); prev = t }
+        }
+        return dp[b.length] <= max
+    }
+}
+
+/** Sorts SMS into groups by fixed word lists. A few may land in the wrong group. */
+object SmsGrouper {
+    private val OTP = Regex("\\b(otp|one[ -]?time password|verification code|security code|login code)\\b|\\bcode (is )?\\d{4,8}\\b|\\b\\d{4,8} is your\\b", RegexOption.IGNORE_CASE)
+    private val FINANCIAL = Regex("\\b(debited|credited|a/c|acct|account|upi|txn|transaction|balance|bank|emi|loan|card ending|neft|imps|rtgs|rs\\.?|inr|withdrawn|spent|paid)\\b|₹", RegexOption.IGNORE_CASE)
+    private val PROMO = Regex("\\b(offer|offers|sale|discount|cashback|deal|deals|coupon|voucher|win|free|limited time|shop now|subscribe|recharge now|% off|off on|hurry|exclusive)\\b", RegexOption.IGNORE_CASE)
+    private val BANK_SENDER = Regex("(BK|BNK|BANK|HDFC|ICICI|SBI|AXIS|KOTAK|PAYTM|PHONEPE|GPAY)", RegexOption.IGNORE_CASE)
+    private val PHONE = Regex("^\\+?[0-9 ()-]{7,}$")
+
+    fun group(address: String, name: String, body: String): SmsGroup = when {
+        OTP.containsMatchIn(body) -> SmsGroup.OTP
+        FINANCIAL.containsMatchIn(body) || (!PHONE.matches(address) && BANK_SENDER.containsMatchIn(address)) -> SmsGroup.FINANCIAL
+        PROMO.containsMatchIn(body) -> SmsGroup.PROMOTION
+        name.isNotBlank() || PHONE.matches(address) -> SmsGroup.CONTACTS
+        else -> SmsGroup.OTHER
+    }
+}
+
+/** Runs the open search and writes the answer. */
+class SessionEngine(private val data: SessionData, private val zone: ZoneId = ZoneId.systemDefault()) {
+    companion object {
+        const val DEFAULT_HOURS = 5L
+        const val PAGE = 10
+        val HINTS = "Type to narrow it: ‘from rahul’, ‘in whatsapp’, ‘today’, ‘last 2 days’, ‘missed’, ‘bank’, ‘read them’, ‘count’, ‘more’. Tap Cancel at the top to end the search."
+        private val OTP_DIGITS = Regex("\\b\\d{4,8}\\b")
+    }
+
+    private fun maskOtp(item: SessionItem, text: String): String =
+        if (item.smsGroup == SmsGroup.OTP || Regex("\\b(otp|code)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) OTP_DIGITS.replace(text) { "•".repeat(it.value.length) } else text
+
+    private fun timeText(ms: Long): String {
+        val t = Instant.ofEpochMilli(ms).atZone(zone)
+        val today = Instant.now().atZone(zone).toLocalDate()
+        val clock = t.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH))
+        return when (t.toLocalDate()) {
+            today -> "today $clock"
+            today.minusDays(1) -> "yesterday $clock"
+            else -> t.format(DateTimeFormatter.ofPattern("d MMM h:mm a", Locale.ENGLISH))
+        }
+    }
+
+    /**
+     * Rows that match [f] in [window]. With [upcomingAlarms], alarms and reminders also include every one still to
+     * ring (a default "last 5 hours" would otherwise never show an alarm set for tomorrow).
+     */
+    suspend fun fetch(f: SessionFilters, window: TimeWindow, upcomingAlarms: Boolean = false): List<SessionItem> {
+        val types = f.types.ifEmpty { SessionType.entries.toSet() }
+        return types.flatMap { type ->
+            val alarmType = type == SessionType.ALARMS || type == SessionType.REMINDERS
+            data.items(type, window.from, if (alarmType && upcomingAlarms) Long.MAX_VALUE else window.to)
+        }
+            .filter { item ->
+                (f.callKind == null || item.type != SessionType.CALLS || item.callKind == f.callKind) &&
+                    (f.smsGroup == null || item.type != SessionType.SMS || item.smsGroup == f.smsGroup) &&
+                    (f.sender == null || item.who.contains(f.sender, true) || (item.type == SessionType.NOTIFICATIONS && item.text.contains(f.sender, true))) &&
+                    (f.app == null || item.app.contains(f.app, true)) &&
+                    f.words.all { w -> item.text.contains(w, true) || item.who.contains(w, true) }
+            }
+            .sortedByDescending { it.time }
+    }
+
+    /** The answer for the open search. */
+    suspend fun answer(f: SessionFilters, now: Long): String {
+        val defaultWindow = TimeWindow.lastHours(now, DEFAULT_HOURS, "last $DEFAULT_HOURS h")
+        var window = f.time ?: defaultWindow
+        var items = fetch(f, window, upcomingAlarms = f.time == null)
+        var widened = ""
+        if (items.isEmpty() && f.time == null && f.show in setOf(ShowMode.LATEST, ShowMode.FIRST, ShowMode.WHEN, ShowMode.WHO)) {
+            window = TimeWindow.all(now)
+            items = fetch(f, window)
+            if (items.isNotEmpty()) widened = "Nothing in the last $DEFAULT_HOURS h, so I looked at all saved history.\n"
+        }
+        val head = "🔎 " + f.copy(time = window).describe(window.label) + "\n" + widened
+        if (items.isEmpty()) {
+            return head + "Nothing found. Try a longer time (‘today’, ‘last 2 days’, ‘any time’) or remove a filter (‘any app’, ‘anyone’)."
+        }
+        val body = when (f.show) {
+            ShowMode.SUMMARY -> summaryLines(items) + "\nLatest: " + line(items.first(), full = false)
+            ShowMode.COUNT -> summaryLines(items)
+            ShowMode.LATEST -> "Latest:\n" + detail(items.first())
+            ShowMode.FIRST -> "Earliest in this time:\n" + detail(items.last())
+            ShowMode.WHEN -> "Last one was ${timeText(items.first().time)} (${items.first().who.ifBlank { items.first().app }})." +
+                if (items.size > 1) " ${items.size} in total; the earliest was ${timeText(items.last().time)}." else ""
+            ShowMode.WHO -> "Who:\n" + items.groupBy { it.who.ifBlank { "(no name)" } }.entries
+                .sortedByDescending { it.value.size }.take(15)
+                .joinToString("\n") { (who, rows) -> "• $who — ${rows.size} (last ${timeText(rows.first().time)})" }
+            ShowMode.LIST, ShowMode.READ -> {
+                val from = f.page * PAGE
+                val page = items.drop(from).take(PAGE)
+                if (page.isEmpty()) "That's all ${items.size}. No more results."
+                else "Showing ${from + 1}–${from + page.size} of ${items.size}:\n" + page.joinToString("\n") { line(it, full = f.show == ShowMode.READ) } +
+                    if (items.size > from + page.size) "\nType ‘more’ for the next ${PAGE}." else ""
+            }
+        }
+        return head + body + if (f.show == ShowMode.SUMMARY) "\n\n$HINTS" else ""
+    }
+
+    private fun line(item: SessionItem, full: Boolean): String {
+        val who = item.who.ifBlank { "(no name)" }
+        val kind = when (item.type) {
+            SessionType.CALLS -> "${item.callKind?.label ?: "Call"} call" + (item.durationSec?.takeIf { it > 0 }?.let { " · ${it / 60}m ${it % 60}s" } ?: "")
+            SessionType.SMS -> "SMS" + (item.smsGroup?.let { " · ${it.label}" } ?: "")
+            else -> item.app.ifBlank { item.type.label }
+        }
+        val text = maskOtp(item, item.text).replace('\n', ' ').let { if (full || it.length <= 70) it else it.take(70) + "…" }
+        return "• ${timeText(item.time)} · $kind · $who" + if (text.isNotBlank()) " — $text" else ""
+    }
+
+    private fun detail(item: SessionItem): String = line(item, full = true)
+
+    private fun summaryLines(items: List<SessionItem>): String {
+        val byType = items.groupBy { it.type }
+        return "${items.size} found:\n" + SessionType.entries.mapNotNull { type ->
+            val rows = byType[type] ?: return@mapNotNull null
+            val groups = when (type) {
+                SessionType.NOTIFICATIONS -> rows.groupingBy { it.app.ifBlank { "Other" } }.eachCount()
+                SessionType.SMS -> rows.groupingBy { it.smsGroup?.label ?: "Other" }.eachCount()
+                SessionType.CALLS -> rows.groupingBy { it.callKind?.label ?: "Other" }.eachCount()
+                else -> emptyMap()
+            }.entries.sortedByDescending { it.value }.take(6).joinToString(", ") { "${it.key} ${it.value}" }
+            "• ${type.label}: ${rows.size}" + if (groups.isNotBlank()) " ($groups)" else ""
+        }.joinToString("\n")
+    }
+
+    /** The Summary button: counts for every type in [window], with groups. Never opens or closes a session. */
+    suspend fun fullSummary(window: TimeWindow): String {
+        val items = fetch(SessionFilters(), window, upcomingAlarms = true)
+        if (items.isEmpty()) return "Nothing saved in ${window.label}, and no alarms or reminders are set."
+        val byType = items.groupBy { it.type }
+        fun top(rows: List<SessionItem>, n: Int = 5) = rows.groupingBy { it.who.ifBlank { "(no name)" } }.eachCount()
+            .entries.sortedByDescending { it.value }.take(n).joinToString(", ") { "${it.key} ${it.value}" }
+        return buildString {
+            append("Summary · ${window.label} · ${items.size} items\n")
+            byType[SessionType.NOTIFICATIONS]?.let { rows ->
+                append("\n🔔 Notifications: ${rows.size}\n")
+                rows.groupingBy { it.app.ifBlank { "Other" } }.eachCount().entries.sortedByDescending { it.value }.take(8)
+                    .forEach { append("   • ${it.key}: ${it.value}\n") }
+            }
+            byType[SessionType.SMS]?.let { rows ->
+                append("\n✉️ SMS: ${rows.size}\n")
+                rows.groupBy { it.smsGroup ?: SmsGroup.OTHER }.entries.sortedBy { it.key.ordinal }.forEach { (g, r) ->
+                    append("   • ${g.label}: ${r.size} — ${top(r, 3)}\n")
+                }
+            }
+            byType[SessionType.CALLS]?.let { rows ->
+                append("\n📞 Calls: ${rows.size}\n")
+                rows.groupBy { it.callKind }.entries.sortedBy { it.key?.ordinal ?: 9 }.forEach { (k, r) ->
+                    append("   • ${k?.label ?: "Other"}: ${r.size} — ${top(r, 3)}\n")
+                }
+            }
+            listOf(SessionType.ALARMS to "⏰", SessionType.REMINDERS to "📌").forEach { (t, icon) ->
+                byType[t]?.let { rows ->
+                    val upcoming = rows.count { it.time >= window.to.coerceAtMost(System.currentTimeMillis()) }
+                    append("\n$icon ${t.label}: ${rows.size} (still to ring: $upcoming)\n")
+                }
+            }
+            byType[SessionType.NOTES]?.let { append("\n📝 Notes / memory: ${it.size} saved or changed\n") }
+        }.trimEnd()
+    }
+}

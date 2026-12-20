@@ -227,6 +227,12 @@ class MainActivity : FragmentActivity() {
     private var clipboardRegistered = false
     private var clipboardManager: ClipboardManager? = null
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener { captureClipboardText() }
+    override fun onDestroy() {
+        // Closing the app ends a search session; it starts again only with check / show / tell me.
+        if (isFinishing) (application as OfflineBrainApplication).repository.endSearchSession()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
