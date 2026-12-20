@@ -32,6 +32,9 @@ import com.cue.offlinebrain.summary.ExtractiveSummarizer
 import com.cue.offlinebrain.summary.DocumentKind
 import com.cue.offlinebrain.summary.ResumeDocumentParser
 import com.cue.offlinebrain.voice.VoiceSpeechOutput
+import com.cue.offlinebrain.router.StartRule
+import com.cue.offlinebrain.router.StartMatch
+import com.cue.offlinebrain.router.DataType
 import com.cue.offlinebrain.router.QueryOperator
 import com.cue.offlinebrain.router.RouteDecision
 import com.cue.offlinebrain.router.Router
@@ -272,7 +275,17 @@ class BrainRepository(
         }
 
         val evidence = collectEvidence(normalized, prefs)
-        val decision = Router.decide(evidence)
+        val start = StartRule.match(normalized)
+        lastStartMatch = start
+        val routed = Router.decide(evidence)
+        // Start rule (stage one): calls, texts, notifications and notes are searched ONLY when the message starts
+        // with check / show / show me / tell me AND names the data type. Without it, never a search of that data.
+        val decision = when {
+            start != null -> RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
+            routed is RouteDecision.Data && routed.dataset == com.cue.offlinebrain.events.DatasetSpec.EVENTS.name -> RouteDecision.Chat(evidence)
+            routed is RouteDecision.Ask && routed.options.isNotEmpty() -> RouteDecision.Chat(evidence)
+            else -> routed
+        }
         lastRouteDecision = decision
         if (!nested) {
             lastNotificationContext = null
@@ -281,6 +294,11 @@ class BrainRepository(
 
         // A typed correction ("that's a web question") saved for this exact sentence wins over the router.
         if (!nested) routeRuleFor(normalized)?.let { target -> return routeTo(target, normalized, evidence, prefs, onStep) }
+
+        if (start != null) {
+            log("start_rule", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, start.types.joinToString(",") { it.label })
+            if (start.memoryOnly) return notesReply(start)
+        }
 
         // Script handlers marked "first" may answer before the built-in handler of the same route.
         val scriptRoute = when (decision) {
@@ -447,6 +465,28 @@ class BrainRepository(
 
     @Volatile var lastRouteDecision: RouteDecision? = null
         private set
+    /** The start-rule result for the last routed message (null when it did not pass), for the self-test. */
+    @Volatile var lastStartMatch: StartMatch? = null
+        private set
+
+    /** "check notes", "show my notes about wifi": saved notes, newest first; words after the type filter them. */
+    private suspend fun notesReply(start: StartMatch): BrainReply = withContext(Dispatchers.IO) {
+        val skip = setOf("my", "all", "the", "saved", "about", "for", "with", "of", "on", "in", "any", "me", "i", "do", "have", "list", "latest", "last")
+        val typeWords = StartRule.wordsFor(DataType.MEMORY)
+        val terms = start.rest.split(' ').filter { it.length >= 2 && it !in skip && it !in typeWords }
+        val all = db.dao().recentNotes(500)
+        val matches = if (terms.isEmpty()) all else all.filter { note -> terms.all { note.text.contains(it, ignoreCase = true) } }
+        when {
+            all.isEmpty() -> BrainReply.Text("You have no saved notes yet. Save one with ‘remember …’.")
+            matches.isEmpty() -> BrainReply.Text("No saved note mentions ‘${terms.joinToString(" ")}’. You have ${all.size} note(s); type ‘show notes’ to see them.")
+            else -> {
+                val shown = matches.take(10)
+                val head = if (terms.isEmpty()) "You have ${all.size} saved note(s):" else "${matches.size} note(s) mention ‘${terms.joinToString(" ")}’:"
+                val more = if (matches.size > shown.size) "\n…and ${matches.size - shown.size} more." else ""
+                BrainReply.Text(head + "\n" + shown.joinToString("\n") { "• " + it.text.take(200) + if (it.done) " (done)" else "" } + more)
+            }
+        }
+    }
 
     /** Simple "show/any notifications" requests keep the existing notification cards. */
     private fun prefersNotificationCard(decision: RouteDecision.Data, parsed: NotificationQueryParser.Outcome): Boolean {

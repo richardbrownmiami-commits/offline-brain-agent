@@ -48,6 +48,7 @@ interface BrainDao {
     @Query("UPDATE notes SET done = :done, updatedAt = :now WHERE id = :id")
     suspend fun setNoteDone(id: Long, done: Boolean, now: Long = System.currentTimeMillis())
     @Query("DELETE FROM notes WHERE id = :id") suspend fun deleteNote(id: Long)
+    @Query("SELECT * FROM notes ORDER BY updatedAt DESC LIMIT :limit") suspend fun recentNotes(limit: Int): List<NoteEntity>
     @Query("SELECT * FROM notes ORDER BY updatedAt") suspend fun allNotesForBackup(): List<NoteEntity>
     @Query("DELETE FROM notes") suspend fun clearNotes()
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertNotes(rows: List<NoteEntity>)
