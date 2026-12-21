@@ -32,6 +32,9 @@ import com.cue.offlinebrain.summary.ExtractiveSummarizer
 import com.cue.offlinebrain.summary.DocumentKind
 import com.cue.offlinebrain.summary.ResumeDocumentParser
 import com.cue.offlinebrain.voice.VoiceSpeechOutput
+import com.cue.offlinebrain.router.StartRule
+import com.cue.offlinebrain.router.StartMatch
+import com.cue.offlinebrain.router.DataType
 import com.cue.offlinebrain.router.QueryOperator
 import com.cue.offlinebrain.router.RouteDecision
 import com.cue.offlinebrain.router.Router
@@ -47,6 +50,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import com.cue.offlinebrain.session.CallKind
+import com.cue.offlinebrain.session.SessionData
+import com.cue.offlinebrain.session.SessionEngine
+import com.cue.offlinebrain.session.SessionFilters
+import com.cue.offlinebrain.session.SessionItem
+import com.cue.offlinebrain.session.SessionParser
+import com.cue.offlinebrain.session.SessionType
+import com.cue.offlinebrain.session.SessionWords
+import com.cue.offlinebrain.session.SmsGrouper
+import com.cue.offlinebrain.session.TimeWindow
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.io.IOException
@@ -272,7 +288,23 @@ class BrainRepository(
         }
 
         val evidence = collectEvidence(normalized, prefs)
-        val decision = Router.decide(evidence)
+        val start = StartRule.match(normalized)
+        lastStartMatch = start
+        val routed = Router.decide(evidence)
+        // Search session: opened by the start rule, narrowed by fixed follow-up words, ended only by Cancel.
+        if (!nested) sessionStep(normalized, start, routed, evidence)?.let { reply ->
+            lastRoutedSentence = normalized
+            lastNotificationContext = null
+            return reply
+        }
+        // Start rule (stage one): calls, texts, notifications and notes are searched ONLY when the message starts
+        // with check / show / show me / tell me AND names the data type. Without it, never a search of that data.
+        val decision = when {
+            start != null -> RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
+            routed is RouteDecision.Data && routed.dataset == com.cue.offlinebrain.events.DatasetSpec.EVENTS.name -> RouteDecision.Chat(evidence)
+            routed is RouteDecision.Ask && routed.options.isNotEmpty() -> RouteDecision.Chat(evidence)
+            else -> routed
+        }
         lastRouteDecision = decision
         if (!nested) {
             lastNotificationContext = null
@@ -281,6 +313,15 @@ class BrainRepository(
 
         // A typed correction ("that's a web question") saved for this exact sentence wins over the router.
         if (!nested) routeRuleFor(normalized)?.let { target -> return routeTo(target, normalized, evidence, prefs, onStep) }
+
+        if (start != null) {
+            log("start_rule", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, start.types.joinToString(",") { it.label })
+            if (start.memoryOnly) return notesReply(start)
+        }
+        // Inside a search session, conversation and general questions wait until the user taps Cancel.
+        if (!nested && sessionFilters != null && (decision is RouteDecision.Knowledge || (decision is RouteDecision.Chat && smallTalkRouter.reply(normalized) != null))) {
+            return BrainReply.Text(SESSION_BLOCKED)
+        }
 
         // Script handlers marked "first" may answer before the built-in handler of the same route.
         val scriptRoute = when (decision) {
@@ -321,8 +362,87 @@ class BrainRepository(
                 }
                 dispatch(normalized, allowWiki = false, onStep = onStep)
             }
-            is RouteDecision.Chat -> withScriptFallback(dispatch(normalized, allowWiki = false, onStep = onStep), evidence, ScriptRoute.CHAT, prefs, nested)
+            is RouteDecision.Chat -> {
+                val reply = dispatch(normalized, allowWiki = false, onStep = onStep)
+                val text = (reply as? BrainReply.Text)?.text
+                if (!nested && sessionFilters != null && text != null && (NOT_ANSWERED_PREFIXES.any { text.startsWith(it) } || SESSION_CHAT_REPLIES.any { text.startsWith(it) })) {
+                    BrainReply.Text(SESSION_BLOCKED)
+                } else withScriptFallback(reply, evidence, ScriptRoute.CHAT, prefs, nested)
+            }
         }
+    }
+
+    // ---- Search session -------------------------------------------------------------------------------------
+    private val _searchSessionActive = MutableStateFlow(false)
+    /** True while a search session is open: the chat badge is green and Cancel is shown. */
+    val searchSessionActive: StateFlow<Boolean> = _searchSessionActive.asStateFlow()
+    @Volatile private var sessionFilters: SessionFilters? = null
+    /** The filters of the open search, for tests and Diagnostics. */
+    val currentSessionFilters: SessionFilters? get() = sessionFilters
+
+    /** Cancel button, and the app closing. Nothing else ends a session. */
+    fun endSearchSession() {
+        sessionFilters = null
+        _searchSessionActive.value = false
+    }
+
+    private val sessionData = object : SessionData {
+        override suspend fun items(type: SessionType, from: Long, to: Long): List<SessionItem> = withContext(Dispatchers.IO) {
+            val dao = db.dao()
+            when (type) {
+                SessionType.NOTIFICATIONS -> dao.notificationsBetween(from, to).map {
+                    SessionItem(type, it.postedAt, it.title, PackageLabelResolver.label(context, it.packageName), it.text)
+                }
+                SessionType.SMS -> dao.smsBetween(from, to).map {
+                    SessionItem(type, it.date, it.name.ifBlank { it.address }, "SMS", it.body, smsGroup = SmsGrouper.group(it.address, it.name, it.body))
+                }
+                SessionType.CALLS -> dao.callsBetween(from, to).map {
+                    val kind = when (it.type) { 1 -> CallKind.RECEIVED; 2 -> CallKind.DIALED; 3, 4 -> CallKind.MISSED; 5, 6 -> CallKind.REJECTED; else -> null }
+                    SessionItem(type, it.date, it.name.ifBlank { it.number }, "Phone", "", callKind = kind, durationSec = it.duration)
+                }
+                SessionType.ALARMS, SessionType.REMINDERS -> dao.alarmsBetween(from, to)
+                    .filter { it.label.startsWith("Reminder:") == (type == SessionType.REMINDERS) }
+                    .map { SessionItem(type, it.triggerAt, "", type.label.dropLast(1), it.label.removePrefix("Reminder:").trim() + if (it.enabled) "" else " (off)") }
+                SessionType.NOTES -> dao.notesBetween(from, to).map { SessionItem(type, it.updatedAt, "", "Note", it.text + if (it.done) " (done)" else "") }
+            }
+        }
+    }
+    private val sessionEngine by lazy { SessionEngine(sessionData) }
+
+    /** Summary button: counts for every kind of saved data in [window]. Never opens or ends a session. */
+    suspend fun dataSummary(window: TimeWindow): String = sessionEngine.fullSummary(window)
+
+    private suspend fun sessionVocabulary(): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
+        val names = runCatching { db.dao().sessionKnownNames() }.getOrDefault(emptyList())
+        val apps = runCatching { db.dao().notificationPackages() }.getOrDefault(emptyList())
+            .map { PackageLabelResolver.label(context, it) } + listOf("SMS", "Phone")
+        names to apps.distinct()
+    }
+
+    /** Opens, narrows or leaves alone the search session. Null: not a session message, route it normally. */
+    private suspend fun sessionStep(normalized: String, start: StartMatch?, routed: RouteDecision, evidence: Evidence): BrainReply? {
+        val lower = SessionParser.normalize(normalized)
+        val opens = start != null || (StartRule.starterOf(lower) != null &&
+            lower.split(' ').any { SessionWords.TYPE_WORDS[it] == SessionType.ALARMS || SessionWords.TYPE_WORDS[it] == SessionType.REMINDERS } &&
+            !lower.contains(" how ") && !lower.contains(" what is ") && !lower.endsWith(" mean"))
+        val current = sessionFilters
+        if (!opens && current == null) return null
+        if (!opens) {
+            // Commands (alarms, reminders, notes, web search, device actions) still run as usual.
+            val first = lower.substringBefore(' ')
+            if (routed is RouteDecision.Action && first !in SESSION_LEAD_WORDS) return null
+        }
+        val now = System.currentTimeMillis()
+        val (names, apps) = sessionVocabulary()
+        val update = SessionParser.apply(normalized, if (opens) SessionFilters() else current!!, now, java.time.ZoneId.systemDefault(), names, apps)
+        if (!opens && !update.recognized) return null
+        sessionFilters = update.filters
+        _searchSessionActive.value = true
+        lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
+        log(if (opens) "session_start" else "session_follow_up", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, update.filters.describe("default time"))
+        val answer = sessionEngine.answer(update.filters, now)
+        val opened = if (opens && current == null) "Search session started (badge is green).\n" else if (opens) "New search (old filters cleared).\n" else ""
+        return BrainReply.Text(opened + answer)
     }
 
     private suspend fun collectEvidence(normalized: String, prefs: AppSettings): Evidence = withContext(Dispatchers.IO) {
@@ -447,6 +567,28 @@ class BrainRepository(
 
     @Volatile var lastRouteDecision: RouteDecision? = null
         private set
+    /** The start-rule result for the last routed message (null when it did not pass), for the self-test. */
+    @Volatile var lastStartMatch: StartMatch? = null
+        private set
+
+    /** "check notes", "show my notes about wifi": saved notes, newest first; words after the type filter them. */
+    private suspend fun notesReply(start: StartMatch): BrainReply = withContext(Dispatchers.IO) {
+        val skip = setOf("my", "all", "the", "saved", "about", "for", "with", "of", "on", "in", "any", "me", "i", "do", "have", "list", "latest", "last")
+        val typeWords = StartRule.wordsFor(DataType.MEMORY)
+        val terms = start.rest.split(' ').filter { it.length >= 2 && it !in skip && it !in typeWords }
+        val all = db.dao().recentNotes(500)
+        val matches = if (terms.isEmpty()) all else all.filter { note -> terms.all { note.text.contains(it, ignoreCase = true) } }
+        when {
+            all.isEmpty() -> BrainReply.Text("You have no saved notes yet. Save one with ‘remember …’.")
+            matches.isEmpty() -> BrainReply.Text("No saved note mentions ‘${terms.joinToString(" ")}’. You have ${all.size} note(s); type ‘show notes’ to see them.")
+            else -> {
+                val shown = matches.take(10)
+                val head = if (terms.isEmpty()) "You have ${all.size} saved note(s):" else "${matches.size} note(s) mention ‘${terms.joinToString(" ")}’:"
+                val more = if (matches.size > shown.size) "\n…and ${matches.size - shown.size} more." else ""
+                BrainReply.Text(head + "\n" + shown.joinToString("\n") { "• " + it.text.take(200) + if (it.done) " (done)" else "" } + more)
+            }
+        }
+    }
 
     /** Simple "show/any notifications" requests keep the existing notification cards. */
     private fun prefersNotificationCard(decision: RouteDecision.Data, parsed: NotificationQueryParser.Outcome): Boolean {
@@ -1106,6 +1248,13 @@ class BrainRepository(
     companion object {
         /** Prefixes the self-test uses to recognise replies where a real action or online lookup was skipped. */
         const val SELF_TEST_WOULD_RUN = "[Self-test] Would run:"
+        const val SESSION_BLOCKED = "You're in a search session, so normal chat is paused. Tap Cancel at the top to chat normally. To narrow the search, type ‘from …’, ‘in …’, ‘today’, ‘missed’, ‘read them’ or ‘count’."
+        /** Replies that mean "this was conversation", which a search session holds back. */
+        private val SESSION_CHAT_REPLIES = listOf("Hi. I work from rules", "I can route clear requests")
+        /** First words that belong to the session even when the router sees a command verb ("read them", "show all"). */
+        private val SESSION_LEAD_WORDS = setOf("read", "show", "list", "count", "more", "next", "who", "when", "from", "by", "in", "on", "via",
+            "only", "latest", "last", "first", "today", "yesterday", "clear", "reset", "any", "all", "how", "about", "missed", "received",
+            "dialed", "dialled", "rejected", "incoming", "outgoing", "sms", "text", "texts", "calls", "call", "notifications", "notification")
         const val SELF_TEST_SKIPPED = "[Self-test] Skipped"
 
         /** alias_map category holding typed route corrections (exact normalised sentence -> route). */
