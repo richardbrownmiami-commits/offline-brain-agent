@@ -242,3 +242,6 @@ interface BrainDao {
     @Query("SELECT DISTINCT packageName FROM notifications WHERE deletedAt IS NULL")
     suspend fun notificationPackages(): List<String>
 }
+
+
+data class NotificationPackageCount(val packageName: String, val count: Int)
