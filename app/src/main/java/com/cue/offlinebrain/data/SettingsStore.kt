@@ -79,6 +79,8 @@ data class AppSettings(
     val mirrorAlarmsToSystemClock: Boolean = false,
     val macroTutorialSeen: Boolean = false,
     val showFilterLine: Boolean = true,
+    /** Small offline question model, used only when the fixed word rules don't understand a data question. */
+    val useQuestionModel: Boolean = true,
     val weekStart: String = "Monday",
     val notificationCaptureMode: String = "always",
     val listenerBatterySaver: Boolean = false
@@ -135,6 +137,7 @@ class SettingsStore(private val context: Context) {
         val mirrorAlarmsToSystemClock = booleanPreferencesKey("mirror_alarms_to_system_clock")
         val macroTutorialSeen = booleanPreferencesKey("macro_tutorial_seen")
         val showFilterLine = booleanPreferencesKey("show_filter_line")
+        val useQuestionModel = booleanPreferencesKey("use_question_model")
         val weekStart = stringPreferencesKey("week_start")
         val notificationCaptureMode = stringPreferencesKey("notification_capture_mode")
         val listenerBatterySaver = booleanPreferencesKey("listener_battery_saver")
@@ -185,6 +188,7 @@ class SettingsStore(private val context: Context) {
             mirrorAlarmsToSystemClock = prefs[Keys.mirrorAlarmsToSystemClock] ?: false,
             macroTutorialSeen = prefs[Keys.macroTutorialSeen] ?: false,
             showFilterLine = prefs[Keys.showFilterLine] ?: true,
+            useQuestionModel = prefs[Keys.useQuestionModel] ?: true,
             weekStart = prefs[Keys.weekStart] ?: "Monday",
             notificationCaptureMode = prefs[Keys.notificationCaptureMode] ?: "always",
             listenerBatterySaver = prefs[Keys.listenerBatterySaver] ?: false
@@ -242,6 +246,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setMirrorAlarmsToSystemClock(value: Boolean) { context.brainSettings.edit { it[Keys.mirrorAlarmsToSystemClock] = value } }
     suspend fun setMacroTutorialSeen(seen: Boolean = true) { context.brainSettings.edit { it[Keys.macroTutorialSeen] = seen } }
     suspend fun setShowFilterLine(value: Boolean) { context.brainSettings.edit { it[Keys.showFilterLine] = value } }
+    suspend fun setUseQuestionModel(value: Boolean) { context.brainSettings.edit { it[Keys.useQuestionModel] = value } }
     suspend fun setWeekStart(value: String) { context.brainSettings.edit { it[Keys.weekStart] = if (value == "rolling") "rolling" else "Monday" } }
     suspend fun setNotificationCaptureMode(mode: com.cue.offlinebrain.notifications.ListenerMode, batterySaver: Boolean) {
         context.brainSettings.edit {

@@ -39,8 +39,8 @@ android {
         applicationId = "com.cue.offlinebrain"
         minSdk = 30
         targetSdk = 30
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.0.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("armeabi-v7a") }
         buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitCommitHash\"")
@@ -128,6 +128,8 @@ dependencies {
     implementation("com.jakewharton.timber:timber:5.0.1")
     // QuickJS (about 1 MB per ABI) for script handlers synced from GitHub; armeabi-v7a only after abiFilters.
     implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
+    // TensorFlow Lite runtime for the small offline question model (assets/question_model.tflite). Matches ml/train.py (TF 2.16).
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

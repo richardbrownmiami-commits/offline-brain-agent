@@ -1,0 +1,47 @@
+# Hand-written test questions (not made from the training templates). intent | show | call | sms | sender | app | word | time
+check if rahul rang me this morning	calls	default	none	none	rahul			this morning
+tell me who tried to reach me yesterday	calls	who	none	none				yesterday
+show me what mom sent on whatsapp	notifications	read	none	none	mom	whatsapp		
+check any calls i missed today	calls	default	missed	none				today
+show me did priya text me	sms	default	none	none	priya			
+tell me the last thing amit sent me on insta	notifications	latest	none	none	amit	insta		
+check how many times dad called this week	calls	count	none	none	dad			this week
+show me salary sms	sms	default	none	financial			
+check my latest otp	sms	latest	none	otp				
+tell me any bank messages from last 2 days	sms	default	none	financial				last 2 days
+show me the calls i made to boss yesterday	calls	default	dialed	none	boss			yesterday
+check incoming calls from neha sharma	calls	default	received	none	neha sharma			
+tell me whatsapp notifications about party	notifications	default	none	none		whatsapp	party	
+show me telegram alerts tonight	notifications	default	none	none		telegram		tonight
+check what came on gmail since morning	notifications	list	none	none		gmail		since morning
+show me my alarms	alarms	list	none	none				
+check when my next alarm is	alarms	when	none	none				
+tell me my reminders for today	reminders	list	none	none				today
+show me what i noted about rent	notes	read	none	none			rent	
+tell me what you remember about the doctor appointment	notes	read	none	none			doctor	
+check promotional texts this week	sms	default	none	promotion				this week
+show me rejected calls	calls	default	rejected	none				
+tell me who called me last night	calls	who	none	none				last night
+check did suresh kumar call	calls	default	none	none	suresh kumar			
+show me swiggy notifications from yesterday evening	notifications	default	none	none		swiggy		yesterday evening
+and from rahul	followup	default	none	none	rahul			
+only whatsapp	followup	default	none	none		whatsapp		
+what about yesterday	followup	default	none	none				yesterday
+read them	followup	read	none	none				
+how many	followup	count	none	none				
+just the missed ones	followup	default	missed	none				
+only bank ones	followup	default	none	financial				
+who sent them	followup	who	none	none				
+now only from priya on instagram	followup	default	none	none	priya	instagram		
+anything about delivery	followup	default	none	none			delivery	
+the latest one	followup	latest	none	none				
+tell me a joke	none	default	none	none				
+show me how to make tea	none	default	none	none				
+check the weather in delhi	none	default	none	none				
+tell me about the moon	none	default	none	none				
+hello how are you	none	default	none	none				
+i check my friend whatsapp message	none	default	none	none				
+tell me what otp means	none	default	none	none				
+show me a good movie	none	default	none	none				
+tell me about cricket	none	default	none	none				
+check if 91 is a prime number	none	default	none	none				

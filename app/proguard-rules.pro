@@ -14,3 +14,5 @@
 -keep class com.whl.quickjs.** { *; }
 -keepclassmembers class * implements com.whl.quickjs.wrapper.JSCallFunction { *; }
 -dontwarn java.awt.**
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**

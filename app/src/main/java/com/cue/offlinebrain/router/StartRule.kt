@@ -43,6 +43,14 @@ object StartRule {
     /** Words that name each data type. */
     fun wordsFor(type: DataType): Set<String> = TYPE_WORDS.filterValues { it == type }.keys
 
+    /** True when a starter message is clearly not a data request: "tell me a joke", "show me how to …", "what sms means". */
+    fun notDataRequest(normalized: String): Boolean {
+        val starter = starterOf(normalized) ?: return true
+        val rest = normalized.removePrefix(starter).trim()
+        if (rest.isBlank()) return true
+        return rest.substringBefore(' ') in NOT_DATA_NEXT || NOT_DATA_PATTERNS.any { it.containsMatchIn(rest) }
+    }
+
     /** Null when the message must not search saved data. */
     fun match(text: String): StartMatch? {
         val normalized = Router.normalize(text)

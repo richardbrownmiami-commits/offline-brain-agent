@@ -716,6 +716,7 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun setShowFilterLine(value: Boolean) = setting { setShowFilterLine(value) }
+    fun setUseQuestionModel(value: Boolean) = setting { setUseQuestionModel(value) }
     fun setWeekStart(value: String) = setting { setWeekStart(value) }
     fun setNotificationKeepAliveEnabled(value: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {

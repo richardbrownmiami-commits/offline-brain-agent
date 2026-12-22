@@ -236,6 +236,13 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
                     }
                     Switch(settings.showFilterLine, { vm.setShowFilterLine(it) })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Question model (offline)")
+                        Text("A small model (about 0.6 MB) on the phone. It is used only when the fixed word rules don't understand a data question, and every answer it helps with starts with “🤖 Understood as …” so you can see what it picked. No internet, no chat AI.", color = MutedText, fontSize = 12.sp)
+                    }
+                    Switch(settings.useQuestionModel, { vm.setUseQuestionModel(it) })
+                }
                 Text("\"This week\" starts", fontWeight = FontWeight.Medium)
                 listOf("Monday" to "Monday 00:00", "rolling" to "Rolling 7 days").forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

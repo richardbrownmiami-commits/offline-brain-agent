@@ -408,6 +408,15 @@ class BrainRepository(
         }
     }
     private val sessionEngine by lazy { SessionEngine(sessionData) }
+    private val questionModel by lazy { com.cue.offlinebrain.ml.QuestionUnderstanding(com.cue.offlinebrain.ml.TfliteQuestionModel.load(context)) }
+
+    /** True when the question model file loaded on this phone. */
+    val questionModelAvailable: Boolean get() = questionModel.available
+
+    private suspend fun modelGuess(text: String, names: List<String>, apps: List<String>): com.cue.offlinebrain.ml.ModelGuess? {
+        if (!currentPrefs().useQuestionModel) return null
+        return withContext(Dispatchers.Default) { questionModel.guess(text, names, apps) }
+    }
 
     /** Summary button: counts for every kind of saved data in [window]. Never opens or ends a session. */
     suspend fun dataSummary(window: TimeWindow): String = sessionEngine.fullSummary(window)
@@ -426,7 +435,7 @@ class BrainRepository(
             lower.split(' ').any { SessionWords.TYPE_WORDS[it] == SessionType.ALARMS || SessionWords.TYPE_WORDS[it] == SessionType.REMINDERS } &&
             !lower.contains(" how ") && !lower.contains(" what is ") && !lower.endsWith(" mean"))
         val current = sessionFilters
-        if (!opens && current == null) return null
+        if (!opens && current == null) return modelOpen(normalized, lower, evidence)
         if (!opens) {
             // Commands (alarms, reminders, notes, web search, device actions) still run as usual.
             val first = lower.substringBefore(' ')
@@ -434,15 +443,56 @@ class BrainRepository(
         }
         val now = System.currentTimeMillis()
         val (names, apps) = sessionVocabulary()
-        val update = SessionParser.apply(normalized, if (opens) SessionFilters() else current!!, now, java.time.ZoneId.systemDefault(), names, apps)
-        if (!opens && !update.recognized) return null
-        sessionFilters = update.filters
+        val zone = java.time.ZoneId.systemDefault()
+        val base = if (opens) SessionFilters() else current!!
+        val update = SessionParser.apply(normalized, base, now, zone, names, apps)
+        var filters = update.filters
+        var modelNote = ""
+        // The fixed rules come first. The model only helps when they left words they don't understand.
+        if (!update.recognized || update.unknown.isNotEmpty()) {
+            val g = modelGuess(normalized, names, apps)
+            if (g != null && g.isData && g.intentScore >= com.cue.offlinebrain.ml.ModelFilters.USE_SCORE) {
+                val m = com.cue.offlinebrain.ml.ModelFilters.merge(g, base, update.filters, now, zone, names, apps)
+                if (m.added.isNotEmpty()) {
+                    filters = m.filters
+                    modelNote = "🤖 Understood as: ${m.added.joinToString(", ")} (on-device question model).\n"
+                }
+            }
+        }
+        if (!opens && !update.recognized && modelNote.isEmpty()) return null
+        sessionFilters = filters
         _searchSessionActive.value = true
         lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
-        log(if (opens) "session_start" else "session_follow_up", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, update.filters.describe("default time"))
-        val answer = sessionEngine.answer(update.filters, now)
+        log(if (opens) "session_start" else "session_follow_up", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, filters.describe("default time") + if (modelNote.isNotEmpty()) " [model]" else "")
+        val answer = sessionEngine.answer(filters, now)
         val opened = if (opens && current == null) "Search session started (badge is green).\n" else if (opens) "New search (old filters cleared).\n" else ""
-        return BrainReply.Text(opened + answer)
+        return BrainReply.Text(opened + modelNote + answer)
+    }
+
+    /**
+     * A message that starts with check / show / show me / tell me but names no data word ("tell me who rang me
+     * this morning"). The question model may open a search, only when it is very sure. Ordinary chat never gets here.
+     */
+    private suspend fun modelOpen(normalized: String, lower: String, evidence: Evidence): BrainReply? {
+        if (StartRule.starterOf(lower) == null || StartRule.notDataRequest(lower)) return null
+        val (names, apps) = sessionVocabulary()
+        val g = modelGuess(normalized, names, apps) ?: return null
+        if (com.cue.offlinebrain.ml.ModelFilters.typeOf(g.intent) == null || g.intentScore < com.cue.offlinebrain.ml.ModelFilters.OPEN_SCORE) return null
+        val now = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val ruled = SessionParser.apply(normalized, SessionFilters(), now, zone, names, apps).filters
+        val m = com.cue.offlinebrain.ml.ModelFilters.merge(g, SessionFilters(), ruled, now, zone, names, apps)
+        if (m.filters.types.isEmpty()) return null
+        sessionFilters = m.filters
+        _searchSessionActive.value = true
+        lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
+        log("session_start", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, m.filters.describe("default time") + " [model]")
+        val answer = sessionEngine.answer(m.filters, now)
+        return BrainReply.Text(
+            "Search session started (badge is green).\n" +
+                "🤖 Understood as: ${m.added.joinToString(", ")} (on-device question model). If that's wrong, tap Cancel and ask again with a data word: calls, sms, notifications or notes.\n" +
+                answer
+        )
     }
 
     private suspend fun collectEvidence(normalized: String, prefs: AppSettings): Evidence = withContext(Dispatchers.IO) {

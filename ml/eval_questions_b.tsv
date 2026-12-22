@@ -1,0 +1,25 @@
+# Second hand-written set, written AFTER the last training change and never used to tune the model.
+show me if kiran called while i was asleep	calls	default	none	none	kiran			
+tell me whether anyone phoned yesterday afternoon	calls	who	none	none				yesterday afternoon
+check messages that zomato sent today	notifications	default	none	none		zomato		today
+show me the newest sms	sms	latest	none	none				
+tell me how many otp texts i got this week	sms	count	none	otp				this week
+check calls to papa	calls	default	dialed	none	papa			
+show me who pinged me on telegram this morning	notifications	who	none	none		telegram		this morning
+tell me about my notes on insurance	notes	read	none	none			insurance	
+check my upcoming reminders	reminders	list	none	none				
+show me any texts about the parcel	sms	default	none	none			parcel	
+tell me the latest call i missed	calls	latest	missed	none				
+check amazon notifications in the past 3 days	notifications	default	none	none		amazon		past 3 days
+only from mom	followup	default	none	none	mom			
+and yesterday	followup	default	none	none				yesterday
+open the messages	followup	read	none	none				
+just promotions	followup	default	none	promotion				
+only incoming	followup	default	received	none				
+who was that	followup	who	none	none				
+tell me a fact about space	none	default	none	none				
+show me the best way to learn english	none	default	none	none				
+check if it will rain tomorrow	none	default	none	none				
+good night	none	default	none	none				
+i will text you later	none	default	none	none				
+tell me how to save a note	none	default	none	none				
