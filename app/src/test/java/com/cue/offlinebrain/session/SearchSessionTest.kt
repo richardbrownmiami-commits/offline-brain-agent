@@ -86,10 +86,30 @@ class SearchSessionTest {
         assertEquals(SmsGroup.CONTACTS, SmsGrouper.group("+919999999999", "Rahul", "see you"))
     }
 
-    @Test fun answerDefaultsToLastFiveHours() = runBlocking {
+    @Test fun answerWithNoTimeSearchesAllHistory() = runBlocking {
         val text = engine.answer(open("check notifications").filters, now)
+        assertTrue(text, text.contains("all saved history"))
+        assertTrue(text, text.contains("3 found"))
+        assertTrue(text, text.contains("WhatsApp 2"))
+    }
+
+    @Test fun typedTimeStillLimits() = runBlocking {
+        val text = engine.answer(open("check notifications last 5 hours").filters, now)
         assertTrue(text, text.contains("2 found"))
-        assertTrue(text, text.contains("WhatsApp 1"))
+    }
+
+    @Test fun calendarDateInSession() = runBlocking {
+        val day = java.time.Instant.ofEpochMilli(now - 30 * h).atZone(zone).toLocalDate()
+        val words = "${day.dayOfMonth} ${day.month.name.lowercase().take(3)}"
+        val f = open("check notifications from rahul on $words").filters
+        assertEquals("Rahul Sharma", f.sender)
+        val text = engine.answer(f, now)
+        assertTrue(text, text.contains("Old one"))
+        assertFalse(text, text.contains("Are you coming"))
+    }
+
+    @Test fun hintsNameNoTestPerson() {
+        assertFalse(SessionEngine.HINTS.contains("rahul", ignoreCase = true))
     }
 
     @Test fun latestWidensWhenEmpty() = runBlocking {

@@ -44,7 +44,7 @@ data class SessionItem(
     val durationSec: Long? = null
 )
 
-/** The filters of the open search. Empty types = every type. Null time = the default (last 5 hours). */
+/** The filters of the open search. Empty types = every type. Null time = no time limit (all saved history). */
 data class SessionFilters(
     val types: Set<SessionType> = emptySet(),
     val sender: String? = null,
@@ -158,6 +158,9 @@ object SessionParser {
         cut(Regex(" (anyone|anybody|everyone|everybody|any sender|all senders) ")) { f = f.copy(sender = null); recognized = true }
         cut(Regex(" (any ?time|all ?time|all history|ever) ")) { f = f.copy(time = TimeWindow.all(now)); recognized = true }
         cut(Regex(" (all types|all data|everything) ")) { f = f.copy(types = emptySet(), callKind = null, smsGroup = null); recognized = true }
+
+        // Calendar dates first: "22 dec", "27 feb 2025", "february", "from 22 dec till now", "from 22 dec to 28 feb".
+        DatePhrases.find(s, now, zone)?.let { found -> f = f.copy(time = found.window); s = found.rest; recognized = true }
 
         // Time.
         cut(Regex(" (?:in the |in )?(?:last|past) (\\d+|one|two|three|four|five|six|seven|ten|twelve)? ?(hours?|hrs?|h|minutes?|mins?|days?|weeks?) ")) { m ->
@@ -297,9 +300,8 @@ object SmsGrouper {
 /** Runs the open search and writes the answer. */
 class SessionEngine(private val data: SessionData, private val zone: ZoneId = ZoneId.systemDefault()) {
     companion object {
-        const val DEFAULT_HOURS = 5L
         const val PAGE = 10
-        val HINTS = "Type to narrow it: ‘from rahul’, ‘in whatsapp’, ‘today’, ‘last 2 days’, ‘missed’, ‘bank’, ‘read them’, ‘count’, ‘more’. Tap Cancel at the top to end the search."
+        val HINTS = "Type to narrow it: ‘from <name>’, ‘in <app>’, ‘today’, ‘22 dec’, ‘from 1 dec till now’, ‘missed’, ‘bank’, ‘read them’, ‘count’, ‘more’. Tap Cancel at the top to end the search."
         private val OTP_DIGITS = Regex("\\b\\d{4,8}\\b")
     }
 
@@ -319,7 +321,7 @@ class SessionEngine(private val data: SessionData, private val zone: ZoneId = Zo
 
     /**
      * Rows that match [f] in [window]. With [upcomingAlarms], alarms and reminders also include every one still to
-     * ring (a default "last 5 hours" would otherwise never show an alarm set for tomorrow).
+     * ring after the window (so the Summary button's "last 5 h" still shows an alarm set for tomorrow).
      */
     suspend fun fetch(f: SessionFilters, window: TimeWindow, upcomingAlarms: Boolean = false): List<SessionItem> {
         val types = f.types.ifEmpty { SessionType.entries.toSet() }
@@ -339,18 +341,13 @@ class SessionEngine(private val data: SessionData, private val zone: ZoneId = Zo
 
     /** The answer for the open search. */
     suspend fun answer(f: SessionFilters, now: Long): String {
-        val defaultWindow = TimeWindow.lastHours(now, DEFAULT_HOURS, "last $DEFAULT_HOURS h")
-        var window = f.time ?: defaultWindow
-        var items = fetch(f, window, upcomingAlarms = f.time == null)
-        var widened = ""
-        if (items.isEmpty() && f.time == null && f.show in setOf(ShowMode.LATEST, ShowMode.FIRST, ShowMode.WHEN, ShowMode.WHO)) {
-            window = TimeWindow.all(now)
-            items = fetch(f, window)
-            if (items.isNotEmpty()) widened = "Nothing in the last $DEFAULT_HOURS h, so I looked at all saved history.\n"
-        }
-        val head = "🔎 " + f.copy(time = window).describe(window.label) + "\n" + widened
+        // No time typed = no time limit: every saved row (newest first). Only the Summary button uses fixed hours.
+        val window = f.time ?: TimeWindow.all(now)
+        val items = fetch(f, window, upcomingAlarms = f.time == null)
+        val head = "🔎 " + f.copy(time = window).describe(window.label) + "\n"
         if (items.isEmpty()) {
-            return head + "Nothing found. Try a longer time (‘today’, ‘last 2 days’, ‘any time’) or remove a filter (‘any app’, ‘anyone’)."
+            return head + if (f.time != null) "Nothing found in ${window.label}. Try another date, ‘any time’, or remove a filter (‘any app’, ‘anyone’)."
+            else "Nothing found in all saved history. Try removing a filter (‘any app’, ‘anyone’)."
         }
         val body = when (f.show) {
             ShowMode.SUMMARY -> summaryLines(items) + "\nLatest: " + line(items.first(), full = false)
