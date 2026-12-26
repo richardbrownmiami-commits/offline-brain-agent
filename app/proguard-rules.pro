@@ -16,3 +16,7 @@
 -dontwarn java.awt.**
 -keep class org.tensorflow.lite.** { *; }
 -dontwarn org.tensorflow.lite.**
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-keep class com.github.csukuangfj.piper.phonemize.** { *; }
+-dontwarn com.github.csukuangfj.piper.phonemize.**

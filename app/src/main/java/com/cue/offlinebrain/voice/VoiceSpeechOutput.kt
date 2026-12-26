@@ -8,6 +8,8 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.os.Build
 import com.cue.offlinebrain.diagnostics.CrashLog
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -22,6 +24,22 @@ object VoiceSpeechOutput {
     )
 
     suspend fun speakOnce(context: Context, text: String, takeAudioFocus: Boolean = false): Boolean {
+        // First choice: the offline natural Piper voice. Android's own voice is only the fallback.
+        val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        val focus = if (takeAudioFocus) requestAudioFocus(context, attributes) else null
+        if (takeAudioFocus && focus == null) {
+            CrashLog.record("VOICE", "read-aloud audio focus was unavailable")
+            return false
+        }
+        val piperOk = try {
+            withTimeoutOrNull(180_000L) { PiperSpeech.speak(context, text, attributes) } ?: false
+        } finally { focus?.let(::abandonAudioFocus) }
+        currentCoroutineContext().ensureActive()
+        if (piperOk) return true
+        return speakWithAndroid(context, text, takeAudioFocus)
+    }
+
+    private suspend fun speakWithAndroid(context: Context, text: String, takeAudioFocus: Boolean): Boolean {
         val successful = AtomicBoolean(false)
         val completed = withTimeoutOrNull(60_000L) {
             suspendCancellableCoroutine<Unit> { continuation ->

@@ -77,7 +77,7 @@ fun VoiceSettingsScreen(feature: VoiceViewModel, settings: AppSettings, onBack: 
     FeatureScaffold("Voice and speech", onBack) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             FeatureCard("Help · speak a request") {
-                Text("By default, the microphone listens inside Chat and shows words as the phone recognizes them. Example: say “weather in Delhi”; English (India) is preferred, with English (US) fallback. Offline recognition depends on the speech service and installed voice pack.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
+                Text("Tap the microphone in Chat and speak, for example “check calls today”. The offline Vosk model turns your words into text.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
                 Text("Last speech error: ${SpeechDiagnostics.lastError}", color = SettingsMuted, fontSize = 12.sp, lineHeight = 17.sp)
                 OutlinedButton(onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }.onFailure { vm.setToast("Speech settings could not be opened. Search Android Settings for speech or offline voice packs.") } }, modifier = Modifier.fillMaxWidth()) { Text("Open Android speech settings") }
             }
@@ -88,9 +88,11 @@ fun VoiceSettingsScreen(feature: VoiceViewModel, settings: AppSettings, onBack: 
                     Switch(settings.autoSendVoiceTranscript, { vm.setting { setAutoSendVoiceTranscript(it) } })
                 }
             }
-            FeatureCard("Advanced offline Vosk") {
-                Text("Optional. It may download an English model the first time you tap the microphone, uses extra storage and about 300 MB of memory while listening. Leave it off to use Android's recognizer.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) { Text(if (settings.useAdvancedVosk) "On" else "Off", Modifier.weight(1f)); Switch(settings.useAdvancedVosk, { enabled -> vm.setting { setUseAdvancedVosk(enabled) } }) }
+            FeatureCard("Offline voice input (Vosk)") {
+                Text("The microphone always uses the offline Vosk English model that is inside the app. Nothing goes online. It stops listening by itself 1.3 seconds after you stop talking, or after 12 seconds at most. Tap the microphone to stop sooner.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            FeatureCard("Spoken answers (Piper)") {
+                Text("Answers are read aloud with the offline Piper voice (natural English, inside the app). If Piper cannot start on this phone, Android's own voice is used instead.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
             }
         }
     }

@@ -39,8 +39,8 @@ android {
         applicationId = "com.cue.offlinebrain"
         minSdk = 30
         targetSdk = 30
-        versionCode = 10
-        versionName = "1.0.9"
+        versionCode = 11
+        versionName = "1.0.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("armeabi-v7a") }
         buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitCommitHash\"")
@@ -82,6 +82,8 @@ android {
             excludes += setOf("**/arm64-v8a/**", "**/x86/**", "**/x86_64/**")
         }
     }
+    // The Piper voice is read straight from the APK; keep it uncompressed so it is not unpacked into memory twice.
+    androidResources { noCompress += listOf("onnx") }
     lint { disable += "ExpiredTargetSdkVersion" }
     testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
@@ -130,6 +132,10 @@ dependencies {
     implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
     // TensorFlow Lite runtime for the small offline question model (assets/question_model.tflite). Matches ml/train.py (TF 2.16).
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    // Offline natural voice for spoken answers: sherpa-onnx (runs Piper) + piper-phonemize (text to sounds).
+    // Both are trimmed copies for armeabi-v7a only; see app/libs/README.md.
+    implementation(files("libs/sherpa-onnx-2.0.4-armeabi-v7a.aar"))
+    implementation(files("libs/piper-phonemize-1.6.1-armeabi-v7a-en.aar"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
