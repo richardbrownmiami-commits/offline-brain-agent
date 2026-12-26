@@ -103,13 +103,26 @@ class VoskSpeechController(context: Context) {
                 audio!!.startRecording()
                 if (audio!!.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("Microphone did not start. Check microphone permission and retry.")
                 onStarted(); SpeechDiagnostics.record("VOSK", null, "Listening."); CrashLog.record("VOICE", "Vosk microphone recording started")
-                val pcm = ByteArray(bufferSize.coerceAtMost(SAMPLE_RATE * 2)); var lastFinal = ""
+                // Read 100 ms at a time so the 1.3 s silence stop is accurate.
+                val pcm = ByteArray(CHUNK_BYTES); val phrases = mutableListOf<String>(); var lastPartial = ""
+                val endpointer = SilenceEndpointer()
                 while (!stop.isCompleted) {
                     coroutineContext.ensureActive(); val count = audio!!.read(pcm, 0, pcm.size)
-                    if (count > 0 && decoder!!.acceptWaveForm(pcm, count)) { val phrase = parseText(decoder!!.result); if (phrase.isNotBlank()) lastFinal = phrase }
-                    else if (count < 0 && !stop.isCompleted) throw IllegalStateException("Microphone read failed (code $count). Check microphone permission and close other recording apps.")
+                    if (count < 0 && !stop.isCompleted) throw IllegalStateException("Microphone read failed (code $count). Check microphone permission and close other recording apps.")
+                    if (count <= 0) continue
+                    var wordsChanged = false
+                    if (decoder!!.acceptWaveForm(pcm, count)) {
+                        val phrase = parseText(decoder!!.result); if (phrase.isNotBlank()) { phrases += phrase; wordsChanged = true }; lastPartial = ""
+                    } else {
+                        val partial = parsePartial(decoder!!.partialResult)
+                        if (partial != lastPartial) { wordsChanged = partial.isNotBlank(); lastPartial = partial }
+                    }
+                    if (endpointer.onChunk(SilenceEndpointer.rms(pcm, count), wordsChanged, System.currentTimeMillis())) {
+                        CrashLog.record("VOICE", "Vosk stopped after ${SilenceEndpointer.DEFAULT_SILENCE_MS} ms of silence"); break
+                    }
                 }
-                val finalText = parseText(decoder!!.finalResult); (finalText.ifBlank { lastFinal }).trim()
+                val finalText = parseText(decoder!!.finalResult); if (finalText.isNotBlank()) phrases += finalText
+                phrases.joinToString(" ").trim()
             } catch (e: OutOfMemoryError) { CrashLog.record("VOICE", "Vosk model/recognizer/audio allocation ran out of memory", e); throw IllegalStateException("Offline speech needs more memory than is currently available. Close other apps and retry, or use Android speech.", e) }
         } catch (e: CancellationException) { SpeechDiagnostics.record("VOSK", null, "Cancelled."); CrashLog.record("VOICE", "Vosk listening cancelled"); throw e }
         catch (e: OutOfMemoryError) { SpeechDiagnostics.record("VOSK", null, "Error: offline speech needs more memory. Close other apps and retry."); CrashLog.record("VOICE", "Vosk allocation ran out of memory", e); throw IllegalStateException("Offline speech needs more memory than is currently available. Close other apps and retry.", e) }
@@ -125,6 +138,7 @@ class VoskSpeechController(context: Context) {
         }
     }
     private fun parseText(json: String): String = runCatching { JSONObject(json).optString("text").trim() }.getOrDefault("")
+    private fun parsePartial(json: String): String = runCatching { JSONObject(json).optString("partial").trim() }.getOrDefault("")
     private fun isValidModel(directory: File): Boolean = File(directory, "am/final.mdl").isFile && File(directory, "conf/model.conf").isFile && File(directory, "graph/Gr.fst").isFile
-    companion object { private const val SAMPLE_RATE = 16_000; private const val MODEL_DIRECTORY = "vosk-model-small-en-us-0.15"; private const val MODEL_ASSET_NAME = "$MODEL_DIRECTORY.zip" }
+    companion object { private const val SAMPLE_RATE = 16_000; private const val CHUNK_BYTES = SAMPLE_RATE / 10 * 2; private const val MODEL_DIRECTORY = "vosk-model-small-en-us-0.15"; private const val MODEL_ASSET_NAME = "$MODEL_DIRECTORY.zip" }
 }

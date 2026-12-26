@@ -300,7 +300,7 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
                 voiceStop = stop
                 val transcript = voiceController.listen(modelDir, stop) {
                     _voiceRecording.value = true
-                    _voiceStatus.value = "Listening. Tap the microphone again when you’re done."
+                    _voiceStatus.value = "Listening… it stops by itself 1.3 s after you stop talking (or tap the microphone)."
                     _speechSession.value = _speechSession.value.copy(engine = "Offline (Vosk)", status = _voiceStatus.value.orEmpty(), listening = true, processing = false)
                 }
                 _voiceRecording.value = false
@@ -345,16 +345,14 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleVoice() {
         if (voiceJob?.isActive == true) stopVoice()
-        else if (_settings.value.voiceEngineMode == VoiceEngineMode.OFFLINE) {
+        else {
+            // The microphone always uses offline Vosk (Android's recognizer is often missing on Xiaomi phones).
             _voiceStatus.value = null
             startVoice()
-        } else startAndroidVoice(_settings.value.voiceEngineMode)
+        }
     }
 
-    fun runVoiceDiagnostic() {
-        if (_settings.value.voiceEngineMode == VoiceEngineMode.OFFLINE) startVoice(diagnosticOnly = true)
-        else startAndroidVoice(_settings.value.voiceEngineMode, diagnosticOnly = true)
-    }
+    fun runVoiceDiagnostic() = startVoice(diagnosticOnly = true)
 
     fun stopVoice() {
         if (voiceJob?.isActive != true) {
