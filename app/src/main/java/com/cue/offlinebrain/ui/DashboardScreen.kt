@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun DashboardScreen(vm: BrainViewModel, onOpenChat: () -> Unit) {
+fun DashboardScreen(vm: BrainViewModel, onOpenChat: () -> Unit, onOpenAttention: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var metrics by remember { mutableStateOf<List<DeviceMetric>?>(null) }
@@ -76,6 +76,7 @@ fun DashboardScreen(vm: BrainViewModel, onOpenChat: () -> Unit) {
                     Text("Open Chat", Modifier.padding(start = 8.dp))
                 }
             }
+            AttentionSummaryCard(onOpen = onOpenAttention)
             DeviceStatusCard(metrics = metrics, loadError = metricsLoadError, onRefresh = refreshMetrics, context = context)
             FeatureCard("About this app") {
                 Text(

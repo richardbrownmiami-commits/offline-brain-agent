@@ -235,6 +235,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.cue.offlinebrain.attention.AttentionNotifier.handleOpenIntent(intent)
         enableEdgeToEdge()
         setContent {
             val app = application as OfflineBrainApplication
@@ -260,9 +261,17 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        com.cue.offlinebrain.attention.AttentionNotifier.handleOpenIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        com.cue.offlinebrain.attention.AttentionNotifier.appVisible = true
+        lifecycleScope.launch { com.cue.offlinebrain.attention.AttentionScanner.run(this@MainActivity, postNotification = false) }
         lifecycleScope.launch {
             val app = application as OfflineBrainApplication
             val prefs = app.settings.settings.first()
@@ -284,6 +293,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
+        com.cue.offlinebrain.attention.AttentionNotifier.appVisible = false
         com.cue.offlinebrain.data.AppLockLifecycle.noteActivityPaused()
         activityResumed = false
         updateClipboardListener()
@@ -405,6 +415,13 @@ private fun OfflineBrainApp(
         val nav = rememberNavController()
         val entry by nav.currentBackStackEntryAsState()
         val current = entry?.destination?.route ?: "home"
+        val attentionRoute by com.cue.offlinebrain.attention.AttentionNotifier.pendingRoute.collectAsStateWithLifecycle()
+        LaunchedEffect(attentionRoute, current) {
+            if (attentionRoute != null && current != "self-check") {
+                com.cue.offlinebrain.attention.AttentionNotifier.pendingRoute.value = null
+                nav.navigate("attention") { launchSingleTop = true }
+            }
+        }
         LaunchedEffect(settings.selfCheckSeen, current) {
             if (settings.selfCheckSeen && current == "self-check") {
                 nav.navigate("home") { popUpTo("self-check") { inclusive = true }; launchSingleTop = true }
@@ -416,7 +433,7 @@ private fun OfflineBrainApp(
             bottomBar = {
                 if (current != "chat" || !WindowInsets.isImeVisible) {
                     NavigationBar(containerColor = SurfaceDark, modifier = Modifier.navigationBarsPadding().testTag("bottom_navigation")) {
-                        NavigationBarItem(selected = current in setOf("home", "chat"), onClick = { nav.navigate("home") { launchSingleTop = true; popUpTo(nav.graph.findStartDestination().id) { saveState = true }; restoreState = true } }, icon = { Icon(Icons.Filled.Home, null) }, label = { Text("Home") })
+                        NavigationBarItem(selected = current in setOf("home", "chat", "attention"), onClick = { nav.navigate("home") { launchSingleTop = true; popUpTo(nav.graph.findStartDestination().id) { saveState = true }; restoreState = true } }, icon = { Icon(Icons.Filled.Home, null) }, label = { Text("Home") })
                         NavigationBarItem(selected = current == "notifications", onClick = { nav.navigate("notifications") { launchSingleTop = true; popUpTo(nav.graph.findStartDestination().id) { saveState = true }; restoreState = true } }, icon = { Icon(Icons.Filled.Notifications, null) }, label = { Text("Notifications") })
                         NavigationBarItem(selected = current == "settings" || current.startsWith("settings/") || current in setOf("alarms", "diagnostics", "privacy"), onClick = { nav.navigate("settings") { launchSingleTop = true; popUpTo(nav.graph.findStartDestination().id) { saveState = true }; restoreState = true } }, icon = { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings") })
                         NavigationBarItem(selected = current in setOf("tools", "phrases", "automation", "floating", "notes", "clipboard"), onClick = { nav.navigate("tools") { launchSingleTop = true; popUpTo(nav.graph.findStartDestination().id) { saveState = true }; restoreState = true } }, icon = { Icon(Icons.Filled.TaskAlt, null) }, label = { Text("Tools") })
@@ -434,7 +451,8 @@ private fun OfflineBrainApp(
                         onContinue = { vm.setting { markSelfCheckSeen() }; nav.navigate("home") { popUpTo("self-check") { inclusive = true }; launchSingleTop = true } }
                     )
                 }
-                composable("home") { DashboardScreen(vm = vm, onOpenChat = { nav.navigate("chat") { launchSingleTop = true } }) }
+                composable("home") { DashboardScreen(vm = vm, onOpenChat = { nav.navigate("chat") { launchSingleTop = true } }, onOpenAttention = { nav.navigate("attention") { launchSingleTop = true } }) }
+                composable("attention") { com.cue.offlinebrain.ui.AttentionScreen { nav.popBackStack() } }
                 composable("chat") { ChatScreen(chatFeature, settings) }
                 composable("alarms") { AlarmsScreen(alarmFeature, settings) { nav.popBackStack() } }
                 composable("notes") { NotesScreen(vm) { nav.popBackStack() } }

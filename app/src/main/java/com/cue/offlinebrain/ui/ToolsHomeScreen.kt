@@ -83,6 +83,10 @@ fun ToolsHomeScreen(vm: BrainViewModel, onSelect: (String) -> Unit, onBack: () -
                 Button(onClick = { onSelect("phrases") }, modifier = Modifier.fillMaxWidth()) { Text("Teach a phrase") }
                 Button(onClick = { onSelect("automation") }, modifier = Modifier.fillMaxWidth()) { Text("Build or play a macro") }
             }
+            FeatureCard("Needs attention") {
+                Text("Bills and payments found in your texts and notifications, missed calls from saved contacts, and reminders to confirm.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
+                Button(onClick = { onSelect("attention") }, modifier = Modifier.fillMaxWidth()) { Text("Open Needs attention") }
+            }
             FeatureCard("Floating button") {
                 Text("A small assistant button can stay over other apps while its visible notification is active. Tap it to open Chat; tap Stop to close it.", color = SettingsMuted, fontSize = 13.sp, lineHeight = 18.sp)
                 Button(onClick = { onSelect("floating") }, modifier = Modifier.fillMaxWidth()) { Text("Set up floating button") }
