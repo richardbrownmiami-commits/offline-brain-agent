@@ -15,17 +15,19 @@ import java.security.SecureRandom
     entities = [
         MessageEntity::class, AlarmEntity::class, NoteEntity::class, NotificationEntity::class, FaqEntity::class,
         AutomationRuleEntity::class, MacroEntity::class, ClipboardEntryEntity::class, WorkerCacheEntity::class,
-        ActivityEventEntity::class, PhoneSmsEntity::class, PhoneCallEntity::class, EventValueEntity::class, AliasMapEntity::class, EventFtsEntity::class
+        ActivityEventEntity::class, PhoneSmsEntity::class, PhoneCallEntity::class, EventValueEntity::class, AliasMapEntity::class, EventFtsEntity::class,
+        AttentionItemEntity::class
     ],
     views = [
         EventView::class,
         AppActivityView::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class BrainDatabase : RoomDatabase() {
     abstract fun dao(): BrainDao
+    abstract fun attentionDao(): AttentionDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -321,6 +323,42 @@ abstract class BrainDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the "Needs attention" table. Additive only: no existing table or row changes. */
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `attention_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `sourceKey` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `preview` TEXT NOT NULL,
+                        `sender` TEXT NOT NULL,
+                        `address` TEXT NOT NULL,
+                        `matchedWords` TEXT NOT NULL,
+                        `amount` TEXT NOT NULL,
+                        `payUrl` TEXT NOT NULL,
+                        `textKey` TEXT NOT NULL,
+                        `dueAt` INTEGER,
+                        `eventAt` INTEGER NOT NULL,
+                        `promptAt` INTEGER NOT NULL,
+                        `alarmId` INTEGER,
+                        `repeatCount` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `resolvedAt` INTEGER,
+                        `notifiedAt` INTEGER
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_attention_items_sourceKey` ON `attention_items` (`sourceKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_attention_items_status` ON `attention_items` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_attention_items_promptAt` ON `attention_items` (`promptAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_attention_items_textKey` ON `attention_items` (`textKey`)")
+            }
+        }
+
         @Volatile private var instance: BrainDatabase? = null
         fun get(context: Context): BrainDatabase = instance ?: synchronized(this) {
             instance ?: build(context.applicationContext).also { instance = it }
@@ -340,6 +378,7 @@ abstract class BrainDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_3_4)
                 .addMigrations(MIGRATION_4_5)
                 .addMigrations(MIGRATION_5_6)
+                .addMigrations(MIGRATION_6_7)
                 .fallbackToDestructiveMigration(false)
                 .build()
         }
