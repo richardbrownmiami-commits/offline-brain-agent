@@ -96,6 +96,8 @@ class AlarmReceiver : BroadcastReceiver() {
                     CrashLog.record("ALARM", "disabled alarm ignored id=$alarmId")
                     return@launch
                 }
+                // Ask on the Needs attention page, 2 hours later, whether it was done.
+                com.cue.offlinebrain.attention.AttentionScanner.recordAlarmRang(context, alarm)
                 if (alarm.cron != null) {
                     val next = CronSchedule.parse(alarm.cron).nextAfter(LocalDateTime.now())
                     if (next != null) {

@@ -69,6 +69,7 @@ object PhoneMirrorManager {
                 if (isSyncing.compareAndSet(false, true)) {
                     try {
                         PhoneMirrorSyncer.sync(context, database, isFirstSync = isFirstSync)
+                        com.cue.offlinebrain.attention.AttentionScanner.run(context)
                     } finally {
                         isSyncing.set(false)
                     }

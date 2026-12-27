@@ -11,6 +11,8 @@ class AlarmAuditWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val app = applicationContext as OfflineBrainApplication
         app.database.dao().getEnabledAlarms().forEach { AlarmScheduler.schedule(applicationContext, it) }
         app.database.dao().deleteNotificationsBefore(System.currentTimeMillis() - RETENTION_MILLIS)
+        // Needs attention: new bills, missed calls, and reminders that rang 2+ hours ago.
+        com.cue.offlinebrain.attention.AttentionScanner.run(applicationContext)
         Result.success()
     } catch (_: Exception) { Result.retry() }
     companion object { private const val RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1000 }
