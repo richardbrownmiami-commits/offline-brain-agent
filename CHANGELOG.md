@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.12
+
+- Search answers now start with a plain sentence ("Yesterday you got 3 texts: 2 from banks or payments and 1 ad or offer."), then the newest 5 items.
+- Filters used, "Search session started / New search", the question-model "Understood as" note and the help line moved behind a tap-to-open ⓘ button on each reply.
+- Real totals: searches read up to 5,000 rows per kind (was 2,000) and ask the database for the true count when there are more.
+- Empty answers explain why (notification access off, nothing saved yet, or when the newest saved item is from).
+- "from bank" means bank/payment texts; a new "from <name>" replaces it. Switching to another data type drops the old person/app/group filters.
+- "today" now means from midnight. Loan/card sales texts from banks count as ads. Missed and rejected calls show no call length. Blank numbers show "Unknown number"; sender codes like AD-HDFCBN-P show as HDFCBN.
+- "What's on deck?" (and "what needs my attention?") lists open items from the Needs attention page.
+- Phone-only behavior is UNTESTED.
+
 ## Round 8
 
 - Fixed the Android CI workflow to use JDK 21 and the repository Gradle wrapper, and to retain APKs plus the release mapping file.

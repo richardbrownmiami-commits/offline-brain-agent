@@ -647,6 +647,9 @@ private fun MessageBubble(
     val annotatedVisibleText = remember(visibleText) { highlightResumeEvidence(visibleText) }
     val cleanedText = documentReply?.cleanedText ?: if (isDocument) message.text.substringAfter(marker, "") else ""
     var showCleaned by remember(message.id) { mutableStateOf(false) }
+    // Extra detail for a reply (filters used, search notes, help): hidden until the ⓘ button is tapped.
+    val infoText = (reply as? BrainReply.Text)?.info?.takeIf { it.isNotBlank() && !isUser }
+    var showInfo by remember(message.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
         Card(
             modifier = Modifier.fillMaxWidth(0.88f).animateContentSize(spring()),
@@ -670,7 +673,23 @@ private fun MessageBubble(
                     if (showCleaned) SelectionContainer { Text(cleanedText, fontSize = (13f * fontScale / 100f).sp, lineHeight = (18f * fontScale / 100f).sp) }
                     TextButton(onClick = onAskDocument) { Text("Ask a question about this document") }
                 }
+                if (infoText != null && showInfo) {
+                    SelectionContainer {
+                        Text(
+                            infoText,
+                            fontSize = (12f * fontScale / 100f).sp,
+                            lineHeight = (17f * fontScale / 100f).sp,
+                            color = Muted,
+                            modifier = Modifier.padding(top = 6.dp).testTag("message_info_text")
+                        )
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (infoText != null) {
+                        TextButton(onClick = { showInfo = !showInfo }, modifier = Modifier.testTag("message_info")) {
+                            Text(if (showInfo) "ⓘ Hide" else "ⓘ", fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                     IconButton(onClick = onCopy, modifier = Modifier.size(36.dp).testTag("message_copy")) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = "Copy message", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     }

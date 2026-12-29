@@ -76,7 +76,7 @@ class SelfTestRunner(private val context: Context, private val settings: Setting
                 return Observation("", false, false, false, "no answer after ${TURN_TIMEOUT_MS / 1000} seconds", TURN_TIMEOUT_MS)
             }
             val millis = (System.nanoTime() - start) / 1_000_000
-            val text = reply.plainText
+            val text = (reply as? BrainReply.Text)?.fullText ?: reply.plainText
             val searched = repo.lastRouteDecision is RouteDecision.Data ||
                 reply is BrainReply.NotificationList || reply is BrainReply.NotificationSummaryCard ||
                 reply is BrainReply.NotificationDeleteConfirmation

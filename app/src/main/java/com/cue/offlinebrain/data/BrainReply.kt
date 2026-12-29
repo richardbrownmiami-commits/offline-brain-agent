@@ -22,8 +22,11 @@ import java.util.Date
 sealed interface BrainReply {
     val plainText: String
 
-    data class Text(val text: String) : BrainReply {
+    /** [info] is extra detail (filters used, search notes, help) shown only when the ⓘ button is tapped. */
+    data class Text(val text: String, val info: String = "") : BrainReply {
         override val plainText: String get() = text
+        /** Answer and ⓘ details together, for the self-test and copying. */
+        val fullText: String get() = if (info.isBlank()) text else "$text\n\n$info"
     }
 
     data class DeviceStatusCard(
@@ -143,6 +146,7 @@ object BrainReplyCodec {
             is BrainReply.Text -> {
                 put("type", JsonPrimitive("text"))
                 put("text", JsonPrimitive(reply.text))
+                if (reply.info.isNotBlank()) put("info", JsonPrimitive(reply.info))
             }
             is BrainReply.DeviceStatusCard -> {
                 put("type", JsonPrimitive("device_status_card"))
@@ -211,7 +215,7 @@ object BrainReplyCodec {
             fun note(): String? = stringOrNull("note")
             fun categoryCounts(): List<ReplyCategoryCount> = decodeCategoryCounts(root["categoryCounts"])
             when (type) {
-                "text" -> BrainReply.Text(text("text"))
+                "text" -> BrainReply.Text(text("text"), text("info"))
                 "device_status_card" -> BrainReply.DeviceStatusCard(text("title"), decodeStatusRows(root["rows"]), note())
                 "notification_summary_card" -> BrainReply.NotificationSummaryCard(
                     text("title"), stringOrNull("category"), int("count"), int("unreadCount"), longOrNull("latestAt"), categoryCounts(), note()

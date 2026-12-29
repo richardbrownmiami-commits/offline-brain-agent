@@ -9,6 +9,7 @@ class BrainReplyCodecTest {
     @Test fun textDeviceAndDocumentRepliesRoundTrip() {
         val replies = listOf(
             BrainReply.Text("hello"),
+            BrainReply.Text("You have 3 texts saved.", "🔎 Searched: sms · all saved history"),
             BrainReply.DeviceStatusCard("Device status", listOf(DeviceStatusRow("Battery", "74%", 74), DeviceStatusRow("Network", "online", null)), "local only"),
             BrainReply.DocumentSummary("Quarterly notes", "Summary: three source-backed points.", "Page one readable content.", "quarterly.pdf")
         )

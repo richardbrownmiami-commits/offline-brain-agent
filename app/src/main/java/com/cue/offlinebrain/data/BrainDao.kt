@@ -227,16 +227,31 @@ interface BrainDao {
     suspend fun deleteEventFts(rowId: Long)
 
     // Search session and Summary button (time-bounded reads, newest first).
-    @Query("SELECT * FROM notifications WHERE deletedAt IS NULL AND isOngoing = 0 AND postedAt BETWEEN :from AND :to ORDER BY postedAt DESC LIMIT 2000")
+    @Query("SELECT * FROM notifications WHERE deletedAt IS NULL AND isOngoing = 0 AND postedAt BETWEEN :from AND :to ORDER BY postedAt DESC LIMIT 5000")
     suspend fun notificationsBetween(from: Long, to: Long): List<NotificationEntity>
-    @Query("SELECT * FROM phone_sms WHERE deletedAt IS NULL AND date BETWEEN :from AND :to ORDER BY date DESC LIMIT 2000")
+    @Query("SELECT * FROM phone_sms WHERE deletedAt IS NULL AND date BETWEEN :from AND :to ORDER BY date DESC LIMIT 5000")
     suspend fun smsBetween(from: Long, to: Long): List<PhoneSmsEntity>
-    @Query("SELECT * FROM phone_calls WHERE deletedAt IS NULL AND date BETWEEN :from AND :to ORDER BY date DESC LIMIT 2000")
+    @Query("SELECT * FROM phone_calls WHERE deletedAt IS NULL AND date BETWEEN :from AND :to ORDER BY date DESC LIMIT 5000")
     suspend fun callsBetween(from: Long, to: Long): List<PhoneCallEntity>
     @Query("SELECT * FROM alarms WHERE triggerAt BETWEEN :from AND :to ORDER BY triggerAt")
     suspend fun alarmsBetween(from: Long, to: Long): List<AlarmEntity>
-    @Query("SELECT * FROM notes WHERE updatedAt BETWEEN :from AND :to ORDER BY updatedAt DESC LIMIT 2000")
+    @Query("SELECT * FROM notes WHERE updatedAt BETWEEN :from AND :to ORDER BY updatedAt DESC LIMIT 5000")
     suspend fun notesBetween(from: Long, to: Long): List<NoteEntity>
+    // True totals for search answers (the lists above stop at 5000 rows).
+    @Query("SELECT COUNT(*) FROM notifications WHERE deletedAt IS NULL AND isOngoing = 0 AND postedAt BETWEEN :from AND :to")
+    suspend fun countNotificationsBetween(from: Long, to: Long): Int
+    @Query("SELECT COUNT(*) FROM phone_sms WHERE deletedAt IS NULL AND date BETWEEN :from AND :to")
+    suspend fun countSmsBetween(from: Long, to: Long): Int
+    @Query("SELECT COUNT(*) FROM phone_calls WHERE deletedAt IS NULL AND date BETWEEN :from AND :to")
+    suspend fun countCallsBetween(from: Long, to: Long): Int
+    @Query("SELECT COUNT(*) FROM notes WHERE updatedAt BETWEEN :from AND :to")
+    suspend fun countNotesBetween(from: Long, to: Long): Int
+    @Query("SELECT MAX(postedAt) FROM notifications WHERE deletedAt IS NULL AND isOngoing = 0")
+    suspend fun newestNotificationAt(): Long?
+    @Query("SELECT MAX(date) FROM phone_sms WHERE deletedAt IS NULL")
+    suspend fun newestSmsAt(): Long?
+    @Query("SELECT MAX(date) FROM phone_calls WHERE deletedAt IS NULL")
+    suspend fun newestCallAt(): Long?
     @Query("SELECT DISTINCT name FROM (SELECT name FROM phone_sms WHERE name != '' UNION SELECT name FROM phone_calls WHERE name != '' UNION SELECT title AS name FROM (SELECT title FROM notifications WHERE deletedAt IS NULL AND title != '' ORDER BY postedAt DESC LIMIT 1000)) LIMIT 2000")
     suspend fun sessionKnownNames(): List<String>
     @Query("SELECT DISTINCT packageName FROM notifications WHERE deletedAt IS NULL")

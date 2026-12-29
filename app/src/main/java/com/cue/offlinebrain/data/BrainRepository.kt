@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.cue.offlinebrain.attention.OnDeck
 import com.cue.offlinebrain.session.CallKind
 import com.cue.offlinebrain.session.SessionData
 import com.cue.offlinebrain.session.SessionEngine
@@ -242,7 +243,37 @@ class BrainRepository(
             return handleNotificationQuestion(normalized, NotificationQueryParser.Outcome.Parsed(repeatedQuery))
         }
 
+        if (OnDeck.matches(normalized)) return onDeckReply()
+
         return route(normalized, prefs, allowAutomation = true, allowLearned = true, nested = false, onStep = onStep)
+    }
+
+    /** "What's on deck?": the open items from the Needs attention page, newest first. */
+    private suspend fun onDeckReply(): BrainReply = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val open = runCatching { db.attentionDao().openItems() }.getOrDefault(emptyList())
+            .filter { com.cue.offlinebrain.attention.AttentionRules.isVisible(it.status, it.promptAt, now) }
+        val later = runCatching { db.attentionDao().openItems() }.getOrDefault(emptyList())
+            .count { com.cue.offlinebrain.attention.AttentionRules.isWaitingLater(it.status, it.promptAt, now) }
+        val info = "From the Needs attention page (open it from the Home card or Tools → Needs attention to mark items done, approve or dismiss them)."
+        if (open.isEmpty()) {
+            return@withContext BrainReply.Text(
+                "Nothing needs your attention right now." + if (later > 0) " $later item${if (later == 1) "" else "s"} will come back later." else "",
+                info
+            )
+        }
+        val text = buildString {
+            append("${open.size} thing${if (open.size == 1) "" else "s"} need${if (open.size == 1) "s" else ""} your attention")
+            append(if (open.size > 5) ". The newest 5:\n" else ":\n")
+            open.take(5).forEach { item ->
+                append("• ").append(com.cue.offlinebrain.attention.AttentionRules.question(item.kind, item.title, item.sender))
+                if (item.amount.isNotBlank()) append(" · ").append(item.amount)
+                item.dueAt?.let { append(" · due ").append(java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it))) }
+                append('\n')
+            }
+            if (later > 0) append("$later more will come back later.")
+        }.trimEnd()
+        BrainReply.Text(text, info)
     }
 
     private fun rememberDelete(reply: BrainReply.NotificationDeleteConfirmation): BrainReply {
@@ -406,6 +437,44 @@ class BrainRepository(
                 SessionType.NOTES -> dao.notesBetween(from, to).map { SessionItem(type, it.updatedAt, "", "Note", it.text + if (it.done) " (done)" else "") }
             }
         }
+
+        override val rowLimit: Int get() = SESSION_ROW_LIMIT
+
+        override suspend fun total(type: SessionType, from: Long, to: Long): Int? = withContext(Dispatchers.IO) {
+            val dao = db.dao()
+            runCatching {
+                when (type) {
+                    SessionType.NOTIFICATIONS -> dao.countNotificationsBetween(from, to)
+                    SessionType.SMS -> dao.countSmsBetween(from, to)
+                    SessionType.CALLS -> dao.countCallsBetween(from, to)
+                    SessionType.NOTES -> dao.countNotesBetween(from, to)
+                    else -> null
+                }
+            }.getOrNull()
+        }
+
+        /** Why a search found nothing: access off, nothing saved yet, or when the newest saved one is from. */
+        override suspend fun emptyReason(type: SessionType, window: TimeWindow): String? = withContext(Dispatchers.IO) {
+            val dao = db.dao()
+            val newest = runCatching {
+                when (type) {
+                    SessionType.NOTIFICATIONS -> dao.newestNotificationAt()
+                    SessionType.SMS -> dao.newestSmsAt()
+                    SessionType.CALLS -> dao.newestCallAt()
+                    else -> return@withContext null
+                }
+            }.getOrNull()
+            val what = when (type) { SessionType.NOTIFICATIONS -> "notifications"; SessionType.SMS -> "texts"; else -> "calls" }
+            if (type == SessionType.NOTIFICATIONS && !sandbox && notificationPermissionStatus() == null) {
+                return@withContext "Notification access is off, so new notifications are not being saved. Turn it on in Settings → Permissions → Notification access."
+            }
+            when {
+                newest == null || newest <= 0L -> "No $what have been saved on this phone yet." +
+                    if (type == SessionType.NOTIFICATIONS) " New ones are saved as they arrive." else " Check that SMS and call saving is turned on in Settings → Permissions."
+                window.from > newest -> "The newest saved one is from ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(newest))}."
+                else -> null
+            }
+        }
     }
     private val sessionEngine by lazy { SessionEngine(sessionData) }
     private val questionModel by lazy { com.cue.offlinebrain.ml.QuestionUnderstanding(com.cue.offlinebrain.ml.TfliteQuestionModel.load(context)) }
@@ -464,9 +533,10 @@ class BrainRepository(
         _searchSessionActive.value = true
         lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
         log(if (opens) "session_start" else "session_follow_up", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, filters.describe("default time") + if (modelNote.isNotEmpty()) " [model]" else "")
-        val answer = sessionEngine.answer(filters, now)
+        val answer = sessionEngine.reply(filters, now)
         val opened = if (opens && current == null) "Search session started (badge is green).\n" else if (opens) "New search (old filters cleared).\n" else ""
-        return BrainReply.Text(opened + modelNote + answer)
+        // The bubble shows only the real answer; filters, session notes and help sit behind the ⓘ button.
+        return BrainReply.Text(answer.text, opened + modelNote + answer.info)
     }
 
     /**
@@ -487,11 +557,12 @@ class BrainRepository(
         _searchSessionActive.value = true
         lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
         log("session_start", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, m.filters.describe("default time") + " [model]")
-        val answer = sessionEngine.answer(m.filters, now)
+        val answer = sessionEngine.reply(m.filters, now)
         return BrainReply.Text(
+            answer.text,
             "Search session started (badge is green).\n" +
                 "🤖 Understood as: ${m.added.joinToString(", ")} (on-device question model). If that's wrong, tap Cancel and ask again with a data word: calls, sms, notifications or notes.\n" +
-                answer
+                answer.info
         )
     }
 
@@ -1298,6 +1369,8 @@ class BrainRepository(
     companion object {
         /** Prefixes the self-test uses to recognise replies where a real action or online lookup was skipped. */
         const val SELF_TEST_WOULD_RUN = "[Self-test] Would run:"
+        /** Most rows of one kind a search reads at a time (calls, texts, notifications, notes). */
+        const val SESSION_ROW_LIMIT = 5000
         const val SESSION_BLOCKED = "You're in a search session, so normal chat is paused. Tap Cancel at the top to chat normally. To narrow the search, type ‘from …’, ‘in …’, ‘today’, ‘missed’, ‘read them’ or ‘count’."
         /** Replies that mean "this was conversation", which a search session holds back. */
         private val SESSION_CHAT_REPLIES = listOf("Hi. I work from rules", "I can route clear requests")

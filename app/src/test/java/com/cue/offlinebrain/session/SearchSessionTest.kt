@@ -57,7 +57,9 @@ class SearchSessionTest {
         f = follow(f, "sms").filters
         assertEquals(setOf(SessionType.SMS), f.types)
         f = follow(f, "today").filters
-        assertEquals(now - 24 * h, f.time!!.from)
+        val midnight = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+        assertEquals(midnight, f.time!!.from)
+        assertEquals(now, f.time!!.to)
     }
 
     @Test fun callWordsMeanCalls() {
@@ -89,13 +91,13 @@ class SearchSessionTest {
     @Test fun answerWithNoTimeSearchesAllHistory() = runBlocking {
         val text = engine.answer(open("check notifications").filters, now)
         assertTrue(text, text.contains("all saved history"))
-        assertTrue(text, text.contains("3 found"))
-        assertTrue(text, text.contains("WhatsApp 2"))
+        assertTrue(text, text.contains("You have 3 notifications saved"))
+        assertTrue(text, text.contains("2 from WhatsApp"))
     }
 
     @Test fun typedTimeStillLimits() = runBlocking {
         val text = engine.answer(open("check notifications last 5 hours").filters, now)
-        assertTrue(text, text.contains("2 found"))
+        assertTrue(text, text.contains("you got 2 notifications"))
     }
 
     @Test fun calendarDateInSession() = runBlocking {
@@ -119,7 +121,7 @@ class SearchSessionTest {
 
     @Test fun upcomingAlarmShownByDefault() = runBlocking {
         val text = engine.answer(open("check alarms").filters, now)
-        assertTrue(text, text.contains("Alarms: 1"))
+        assertTrue(text, text.contains("You have 1 alarm set"))
     }
 
     @Test fun fullSummaryGroups() = runBlocking {
@@ -129,5 +131,102 @@ class SearchSessionTest {
         assertTrue(text, text.contains("Missed: 1"))
         assertTrue(text, text.contains("Received: 1"))
         assertTrue(text, text.contains("Alarms: 1"))
+    }
+
+    // ---- Answer layout (plain sentence first, details behind ⓘ) ----
+
+    @Test fun answerTextHasNoFiltersOrHelp() = runBlocking {
+        val r = engine.reply(open("check sms").filters, now)
+        assertFalse(r.text, r.text.contains("🔎"))
+        assertFalse(r.text, r.text.contains("Type to narrow"))
+        assertTrue(r.info, r.info.contains("🔎 Searched: sms · all saved history"))
+        assertTrue(r.info, r.info.contains("Type to narrow"))
+        assertTrue(r.text, r.text.startsWith("You have 2 texts saved: 1 from banks or payments and 1 from people."))
+    }
+
+    @Test fun answerShowsNewestExamples() = runBlocking {
+        val many = (1..8).map { SessionItem(SessionType.SMS, now - it * h, "Mom", "SMS", "message $it", smsGroup = SmsGroup.CONTACTS) }
+        val e = SessionEngine(object : SessionData {
+            override suspend fun items(type: SessionType, from: Long, to: Long) = many.filter { it.type == type && it.time in from..to }
+        }, zone)
+        val r = e.reply(open("check sms").filters, now)
+        assertTrue(r.text, r.text.contains("Newest 5:"))
+        assertTrue(r.text, r.text.contains("message 1"))
+        assertTrue(r.text, r.text.contains("message 5"))
+        assertFalse(r.text, r.text.contains("message 6"))
+    }
+
+    @Test fun realTotalWhenListIsCapped() = runBlocking {
+        val capped = (1..3).map { SessionItem(SessionType.CALLS, now - it * h, "Mom", "Phone", "", callKind = CallKind.MISSED) }
+        val e = SessionEngine(object : SessionData {
+            override suspend fun items(type: SessionType, from: Long, to: Long) = capped.filter { it.type == type }
+            override val rowLimit = 3
+            override suspend fun total(type: SessionType, from: Long, to: Long) = 7412
+        }, zone)
+        val r = e.reply(open("check calls").filters, now)
+        assertTrue(r.text, r.text.startsWith("You have 7,412 calls saved"))
+        // With a filter the database can't count, say "more than".
+        val m = e.reply(open("check calls from mom").filters, now)
+        assertTrue(m.text, m.text.contains("more than 3"))
+    }
+
+    @Test fun emptyAnswerGivesReason() = runBlocking {
+        val e = SessionEngine(object : SessionData {
+            override suspend fun items(type: SessionType, from: Long, to: Long) = emptyList<SessionItem>()
+            override suspend fun emptyReason(type: SessionType, window: TimeWindow) = "Notification access is off."
+        }, zone)
+        val r = e.reply(open("check today notification").filters, now)
+        assertTrue(r.text, r.text.startsWith("No notifications today."))
+        assertTrue(r.text, r.text.contains("Notification access is off."))
+    }
+
+    @Test fun fromBankMeansBankTexts() {
+        var f = open("check for sms").filters
+        f = follow(f, "from bank").filters
+        assertEquals(SmsGroup.FINANCIAL, f.smsGroup)
+        assertNull(f.sender)
+        // "from mom" next: a person replaces the bank filter.
+        f = follow(f, "from mom").filters
+        assertEquals("Mom", f.sender)
+        assertNull(f.smsGroup)
+    }
+
+    @Test fun switchingTypeDropsOldPerson() {
+        var f = open("check for sms").filters
+        f = follow(f, "from mom").filters
+        assertEquals("Mom", f.sender)
+        f = follow(f, "how much notification i have").filters
+        assertEquals(setOf(SessionType.NOTIFICATIONS), f.types)
+        assertNull(f.sender)
+        assertEquals(ShowMode.COUNT, f.show)
+        // Typed together, the person stays.
+        val g = follow(open("check sms from mom").filters, "notifications from rahul").filters
+        assertEquals("Rahul Sharma", g.sender)
+    }
+
+    @Test fun loanAdsAreAds() {
+        assertEquals(SmsGroup.PROMOTION, SmsGrouper.group("AD-HDFCBN-P", "", "Rs.75000 Online. Anytime. Claim your pre-approved HDFC Bank Personal Loan now"))
+        assertEquals(SmsGroup.FINANCIAL, SmsGrouper.group("JD-HDFCBK-S", "", "Sent Rs.345.00 From HDFC Bank A/C *2692 To Daily needs store"))
+    }
+
+    @Test fun missedCallHasNoLengthAndBlankNumberIsUnknown() = runBlocking {
+        val calls = listOf(
+            SessionItem(SessionType.CALLS, now - h, "", "Phone", "", callKind = CallKind.MISSED, durationSec = 27),
+            SessionItem(SessionType.CALLS, now - 2 * h, "Mom", "Phone", "", callKind = CallKind.RECEIVED, durationSec = 125)
+        )
+        val e = SessionEngine(object : SessionData {
+            override suspend fun items(type: SessionType, from: Long, to: Long) = calls.filter { it.type == type }
+        }, zone)
+        val r = e.reply(open("check calls").filters, now)
+        assertTrue(r.text, r.text.contains("Unknown number · Missed"))
+        assertFalse(r.text, r.text.contains("27s"))
+        assertTrue(r.text, r.text.contains("2m 5s"))
+        assertEquals("HDFCBN", SessionEngine.readableWho(SessionItem(SessionType.SMS, 0, "AD-HDFCBN-P", "SMS", "")))
+    }
+
+    @Test fun onDeckPhrases() {
+        listOf("what on deck", "What's on deck?", "whats on deck", "what is on the deck", "what needs my attention", "anything pending")
+            .forEach { assertTrue(it, com.cue.offlinebrain.attention.OnDeck.matches(it)) }
+        listOf("check calls", "hi", "deck the halls", "what is a deck").forEach { assertFalse(it, com.cue.offlinebrain.attention.OnDeck.matches(it)) }
     }
 }

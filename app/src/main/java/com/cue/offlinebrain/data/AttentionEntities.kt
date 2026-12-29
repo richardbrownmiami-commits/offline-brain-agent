@@ -50,6 +50,8 @@ interface AttentionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(item: AttentionItemEntity): Long
     @Update suspend fun update(item: AttentionItemEntity)
     @Query("SELECT * FROM attention_items WHERE id = :id LIMIT 1") suspend fun get(id: Long): AttentionItemEntity?
+    @Query("SELECT * FROM attention_items WHERE status IN ('REVIEW','PENDING','WAITING','SNOOZED') ORDER BY promptAt DESC LIMIT 200")
+    suspend fun openItems(): List<AttentionItemEntity>
     @Query("SELECT * FROM attention_items ORDER BY CASE WHEN status IN ('REVIEW','PENDING','WAITING','SNOOZED') THEN 0 ELSE 1 END, COALESCE(resolvedAt, promptAt) DESC LIMIT 400")
     fun observeAll(): Flow<List<AttentionItemEntity>>
     @Query("SELECT COUNT(*) FROM attention_items WHERE textKey = :key AND textKey != '' AND eventAt BETWEEN :from AND :to")
