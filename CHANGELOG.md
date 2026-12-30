@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.13
+
+- Fix: offline voice input (Vosk) in the release APK. App shrinking was renaming parts of the JNA library Vosk needs, so the microphone could not start the speech engine. Those parts are now kept unchanged.
+- Phone-only behavior is UNTESTED.
+
 ## 1.0.12
 
 - Search answers now start with a plain sentence ("Yesterday you got 3 texts: 2 from banks or payments and 1 ad or offer."), then the newest 5 items.

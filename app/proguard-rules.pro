@@ -20,3 +20,8 @@
 -dontwarn com.k2fsa.sherpa.onnx.**
 -keep class com.github.csukuangfj.piper.phonemize.** { *; }
 -dontwarn com.github.csukuangfj.piper.phonemize.**
+# Vosk talks to its native speech engine through JNA. JNA's native part looks up these classes by their exact
+# names, so shrinking must not rename or remove them (without this, offline voice input fails in the release APK).
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.** { public *; }
+-dontwarn com.sun.jna.**
