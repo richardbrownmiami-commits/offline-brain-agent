@@ -54,6 +54,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.cue.offlinebrain.attention.OnDeck
+import com.cue.offlinebrain.lang.Hinglish
+import com.cue.offlinebrain.lang.MoodReader
+import com.cue.offlinebrain.lang.Phrasing
+import com.cue.offlinebrain.lang.ReplyVariety
+import com.cue.offlinebrain.lang.ReplyStyle
 import com.cue.offlinebrain.session.CallKind
 import com.cue.offlinebrain.session.SessionData
 import com.cue.offlinebrain.session.SessionEngine
@@ -151,7 +156,35 @@ class BrainRepository(
     @Volatile private var pendingDatasetChoice: String? = null
     @Volatile private var lastChatDelete: Pair<List<Long>, Long>? = null
 
+    /** Remembers recent wordings so the same question does not get the same words twice in a row. */
+    private val variety = ReplyVariety()
+
+    /**
+     * Front door for one chat message. Hinglish is first turned into the English the fixed rules know; the answer is
+     * then worded in English or Hinglish (Settings → reply language), varied, and opened with a line that matches
+     * the user's mood. The self-test always gets the fixed English wording.
+     */
     suspend fun handle(text: String, onStep: (String) -> Unit = {}): BrainReply {
+        val original = text.trim()
+        if (original.isBlank() || sandbox) {
+            sessionEngine.phrasing = Phrasing.FIXED
+            return handleMessage(original, onStep)
+        }
+        val prefs = currentPrefs()
+        val taught = LearnedPhraseMatcher.firstMatch(original, prefs.learnedPhrases) != null ||
+            withContext(Dispatchers.IO) { runCatching { db.dao().enabledAutomationRules() }.getOrDefault(emptyList()) }
+                .any { LearnedPhraseMatcher.normalize(it.triggerPhrase) == LearnedPhraseMatcher.normalize(original) }
+        // Your own taught phrases and note text ("remember …") are never rewritten.
+        val hinglish = if (taught || Regex("(?i)^(please\\s+)?(remember|note|todo|to-do|task)\\b").containsMatchIn(original)) Hinglish.Result(original, Hinglish.looksHinglish(original))
+            else Hinglish.toEnglish(original)
+        val phrasing = Phrasing(variety, Phrasing.choose(prefs.replyLanguage, hinglish.isHinglish, variety), MoodReader.read(original))
+        sessionEngine.phrasing = phrasing
+        val reply = handleMessage(hinglish.text, onStep)
+        val textReply = reply as? BrainReply.Text ?: return reply
+        return textReply.copy(text = ReplyStyle.restyle(textReply.text, phrasing, isSmallTalk = smallTalkRouter.reply(hinglish.text) != null))
+    }
+
+    private suspend fun handleMessage(text: String, onStep: (String) -> Unit): BrainReply {
         val normalized = text.trim()
         if (normalized.isBlank()) return BrainReply.Text("Type a request and I'll try a matching local skill.")
 

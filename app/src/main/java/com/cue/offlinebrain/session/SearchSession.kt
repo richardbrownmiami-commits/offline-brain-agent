@@ -185,6 +185,10 @@ object SessionParser {
             }); recognized = true
         }
         cut(Regex(" today ")) { f = f.copy(time = TimeWindow.today(now, zone)); recognized = true }
+        cut(Regex(" (day before yesterday|the day before yesterday) ")) {
+            val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusDays(2)
+            f = f.copy(time = TimeWindow.dayWindow(day, zone, "day before yesterday")); recognized = true
+        }
         cut(Regex(" yesterday ")) { f = f.copy(time = TimeWindow.yesterday(now, zone)); recognized = true }
         cut(Regex(" this week ")) { f = f.copy(time = TimeWindow.lastHours(now, 24 * 7, "last 7 days")); recognized = true }
         cut(Regex(" this morning ")) {
@@ -294,8 +298,21 @@ object SessionParser {
         if (exactOnly) return null
         candidates.firstOrNull { c -> c.lowercase(Locale.ROOT).split(' ').any { it == v } }?.let { return it }
         if (v.length >= 4) candidates.firstOrNull { c -> c.lowercase(Locale.ROOT).split(' ').any { typo(it, v) } }?.let { return it }
+        // "papa" finds a contact saved as "Dad", "mummy" finds "Mom" (English and Hinglish family words).
+        RELATIONS.firstOrNull { v in it }?.let { group ->
+            candidates.firstOrNull { c -> c.lowercase(Locale.ROOT).split(' ').any { it in group } }?.let { return it }
+        }
         return null
     }
+
+    private val RELATIONS = listOf(
+        setOf("dad", "daddy", "papa", "pappa", "father", "pitaji", "abbu", "baba"),
+        setOf("mom", "mommy", "mum", "mummy", "mumma", "mummi", "mother", "maa", "mama", "ammi"),
+        setOf("brother", "bro", "bhai", "bhaiya", "bhaiyya"),
+        setOf("sister", "sis", "didi", "behen"),
+        setOf("wife", "biwi", "patni"),
+        setOf("husband", "pati")
+    )
 
     private fun typo(a: String, b: String): Boolean {
         if (kotlin.math.abs(a.length - b.length) > 1) return false
@@ -338,6 +355,8 @@ data class SessionAnswer(val text: String, val info: String) {
 
 /** Runs the open search and writes the answer. */
 class SessionEngine(private val data: SessionData, private val zone: ZoneId = ZoneId.systemDefault()) {
+    /** Wording for the next answer (English or Hinglish, varied). [Phrasing.FIXED] keeps the first English wording. */
+    @Volatile var phrasing: com.cue.offlinebrain.lang.Phrasing = com.cue.offlinebrain.lang.Phrasing.FIXED
     companion object {
         const val PAGE = 10
         const val EXAMPLES = 5
@@ -479,35 +498,32 @@ class SessionEngine(private val data: SessionData, private val zone: ZoneId = Zo
         }
 
         if (items.isEmpty()) {
-            val p = period(window)
-            val what = if (types.size == 1) noun(types.first(), 2, f.callKind, f.smsGroup) else "matching items"
-            val qual = qualifier(f)
-            val sentence = "No $what$qual " + (if (p.isEmpty()) "in your saved history." else p.replaceFirstChar { it.lowercase() } + ".")
+            val sentence = Wording(phrasing).empty(f, window, types)
             val reasons = types.mapNotNull { data.emptyReason(it, window) }
             info += if (f.time != null) "Try another date, ‘any time’, or remove a filter (‘any app’, ‘anyone’)." else "Try removing a filter (‘any app’, ‘anyone’)."
             info += HINTS
             return SessionAnswer((listOf(sentence) + reasons).joinToString("\n"), info.joinToString("\n"))
         }
 
+        val w = Wording(phrasing)
         val body = when (f.show) {
             ShowMode.SUMMARY -> sentence(f, window, items, types, totals) + "\n" + examples(items)
             ShowMode.COUNT -> sentence(f, window, items, types, totals)
-            ShowMode.LATEST -> "The latest one:\n" + line(items.first(), full = true)
-            ShowMode.FIRST -> "The earliest one" + (if (f.time != null) " in this time" else "") + ":\n" + line(items.last(), full = true)
-            ShowMode.WHEN -> "The last one was ${timeText(items.first().time)} (${readableWho(items.first()).ifBlank { items.first().app }})." +
-                if (items.size > 1) " ${num(items.size)} in total; the earliest was ${timeText(items.last().time)}." else ""
+            ShowMode.LATEST -> w.latestHead() + "\n" + line(items.first(), full = true)
+            ShowMode.FIRST -> w.firstHead(f.time != null) + "\n" + line(items.last(), full = true)
+            ShowMode.WHEN -> w.whenLine(timeText(items.first().time), readableWho(items.first()).ifBlank { items.first().app }) +
+                if (items.size > 1) w.whenTotal(num(items.size), timeText(items.last().time)) else ""
             ShowMode.WHO -> {
                 val groups = items.groupBy { readableWho(it).ifBlank { "(no name)" } }.entries.sortedByDescending { it.value.size }
-                "${num(groups.size)} ${if (groups.size == 1) "person or sender" else "people or senders"}" +
-                    (if (groups.size > 15) ", top 15" else "") + ":\n" +
+                w.whoHead(groups.size, groups.size > 15) + "\n" +
                     groups.take(15).joinToString("\n") { (who, rows) -> "• $who — ${num(rows.size)} (last ${timeText(rows.first().time)})" }
             }
             ShowMode.LIST, ShowMode.READ -> {
                 val from = f.page * PAGE
                 val page = items.drop(from).take(PAGE)
-                if (page.isEmpty()) "That's all ${num(items.size)}. No more results."
-                else "Showing ${from + 1}–${from + page.size} of ${num(items.size)}:\n" + page.joinToString("\n") { line(it, full = f.show == ShowMode.READ) } +
-                    if (items.size > from + page.size) "\nType ‘more’ for the next ${PAGE}." else ""
+                if (page.isEmpty()) w.allShown(num(items.size))
+                else w.listHead(from + 1, from + page.size, num(items.size)) + "\n" + page.joinToString("\n") { line(it, full = f.show == ShowMode.READ) } +
+                    if (items.size > from + page.size) "\n" + w.moreHint(PAGE) else ""
             }
         }
         info += HINTS
@@ -522,7 +538,6 @@ class SessionEngine(private val data: SessionData, private val zone: ZoneId = Zo
 
     /** "Yesterday you got 3 texts: 2 from banks or payments and 1 ad or offer." */
     private fun sentence(f: SessionFilters, window: TimeWindow, items: List<SessionItem>, types: Set<SessionType>, totals: Map<SessionType, String>): String {
-        val p = period(window)
         val byType = items.groupBy { it.type }
         val present = SessionType.entries.filter { it in byType }
         fun countOf(t: SessionType) = totals[t] ?: num(byType.getValue(t).size)
@@ -542,35 +557,39 @@ class SessionEngine(private val data: SessionData, private val zone: ZoneId = Zo
             }
             SessionType.NOTES -> ""
         }
-        val verb = { t: SessionType -> when (t) {
-            SessionType.NOTIFICATIONS, SessionType.SMS -> "you got"
-            SessionType.CALLS -> "you had"
-            else -> "there " + "are"
-        } }
         val qual = qualifier(f)
+        val w = Wording(phrasing)
         if (present.size == 1) {
             val t = present.first()
             val rows = byType.getValue(t)
-            val n = countOf(t)
-            val nounText = noun(t, rows.size, f.callKind, f.smsGroup)
-            val head = when {
-                p.isEmpty() && (t == SessionType.ALARMS || t == SessionType.REMINDERS) -> "You have $n $nounText$qual set"
-                p.isEmpty() -> "You have $n $nounText$qual saved"
-                t == SessionType.ALARMS || t == SessionType.REMINDERS || t == SessionType.NOTES -> "$p there ${if (rows.size == 1) "is" else "are"} $n $nounText$qual"
-                else -> "$p ${verb(t)} $n $nounText$qual"
-            }
-            val b = breakdown(t, rows)
-            return head + (if (b.isNotEmpty()) ": $b." else ".")
+            return w.single(t, window, countOf(t), rows.size, f, qual, breakdown(t, rows), hinglishBreakdown(f, t, rows))
         }
-        val total = items.size
         val parts = present.map { t -> "${countOf(t)} ${noun(t, byType.getValue(t).size, f.callKind.takeIf { t == SessionType.CALLS }, f.smsGroup.takeIf { t == SessionType.SMS })}" }
-        val head = if (p.isEmpty()) "You have ${num(total)} matching items$qual saved" else "$p there ${if (total == 1) "is" else "are"} ${num(total)} matching items$qual"
-        return "$head: ${joinAnd(parts)}."
+        val partsHi = present.map { t -> "${countOf(t)} ${Wording.nounHi(t, f.callKind.takeIf { t == SessionType.CALLS }, f.smsGroup.takeIf { t == SessionType.SMS })}" }
+        return w.multi(window, num(items.size), items.size, f, qual, joinAnd(parts), Wording.joinAndHi(partsHi))
+    }
+
+    /** The same breakdown as [sentence] in Hinglish: "2 bank/payment ke aur 1 ad/offer". */
+    private fun hinglishBreakdown(f: SessionFilters, t: SessionType, rows: List<SessionItem>): String = when (t) {
+        SessionType.SMS -> if (f.smsGroup != null) "" else Wording.joinAndHi(rows.groupingBy { it.smsGroup ?: SmsGroup.OTHER }.eachCount()
+            .entries.sortedByDescending { it.value }.map { Wording.groupHi(it.key, it.value) })
+        SessionType.CALLS -> if (f.callKind != null) "" else Wording.joinAndHi(rows.groupingBy { it.callKind }.eachCount()
+            .entries.sortedByDescending { it.value }.map { callPhrase(it.key, it.value) })
+        SessionType.NOTIFICATIONS -> if (f.app != null) "" else {
+            val apps = rows.groupingBy { it.app.ifBlank { "Other" } }.eachCount().entries.sortedByDescending { it.value }
+            Wording.joinAndHi(apps.take(5).map { "${num(it.value)} ${it.key} se" } + if (apps.size > 5) listOf("${num(apps.drop(5).sumOf { it.value })} baaki apps se") else emptyList())
+        }
+        SessionType.ALARMS, SessionType.REMINDERS -> {
+            val now = System.currentTimeMillis()
+            val upcoming = rows.count { it.time >= now }
+            if (upcoming in 1 until rows.size) "${num(upcoming)} abhi bajne baaki" else ""
+        }
+        SessionType.NOTES -> ""
     }
 
     private fun examples(items: List<SessionItem>): String {
         val shown = items.take(EXAMPLES)
-        return (if (items.size > shown.size) "Newest ${shown.size}:\n" else "") + shown.joinToString("\n") { line(it, full = false) }
+        return (if (items.size > shown.size) Wording(phrasing).newestHead(shown.size) + "\n" else "") + shown.joinToString("\n") { line(it, full = false) }
     }
 
     private fun line(item: SessionItem, full: Boolean): String {

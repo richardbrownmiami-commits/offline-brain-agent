@@ -243,6 +243,14 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
                     }
                     Switch(settings.useQuestionModel, { vm.setUseQuestionModel(it) })
                 }
+                Text("Reply language", fontWeight = FontWeight.Medium)
+                Text("Answers use different words each time; the facts stay the same. Hinglish questions are always understood.", color = MutedText, fontSize = 12.sp)
+                listOf("mix" to "Mix: English and Hinglish (Hinglish when you write Hinglish)", "english" to "English only", "hinglish" to "Hinglish only").forEach { (value, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        androidx.compose.material3.RadioButton(selected = settings.replyLanguage == value, onClick = { vm.setReplyLanguage(value) })
+                        Text(label)
+                    }
+                }
                 Text("\"This week\" starts", fontWeight = FontWeight.Medium)
                 listOf("Monday" to "Monday 00:00", "rolling" to "Rolling 7 days").forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

@@ -82,6 +82,8 @@ data class AppSettings(
     /** Small offline question model, used only when the fixed word rules don't understand a data question. */
     val useQuestionModel: Boolean = true,
     val weekStart: String = "Monday",
+    /** Chat reply wording: "mix" (English and Hinglish, varied), "english" or "hinglish". */
+    val replyLanguage: String = "mix",
     val notificationCaptureMode: String = "always",
     val listenerBatterySaver: Boolean = false
 )
@@ -139,6 +141,7 @@ class SettingsStore(private val context: Context) {
         val showFilterLine = booleanPreferencesKey("show_filter_line")
         val useQuestionModel = booleanPreferencesKey("use_question_model")
         val weekStart = stringPreferencesKey("week_start")
+        val replyLanguage = stringPreferencesKey("reply_language")
         val notificationCaptureMode = stringPreferencesKey("notification_capture_mode")
         val listenerBatterySaver = booleanPreferencesKey("listener_battery_saver")
     }
@@ -190,6 +193,7 @@ class SettingsStore(private val context: Context) {
             showFilterLine = prefs[Keys.showFilterLine] ?: true,
             useQuestionModel = prefs[Keys.useQuestionModel] ?: true,
             weekStart = prefs[Keys.weekStart] ?: "Monday",
+            replyLanguage = prefs[Keys.replyLanguage] ?: "mix",
             notificationCaptureMode = prefs[Keys.notificationCaptureMode] ?: "always",
             listenerBatterySaver = prefs[Keys.listenerBatterySaver] ?: false
         )
@@ -247,6 +251,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setMacroTutorialSeen(seen: Boolean = true) { context.brainSettings.edit { it[Keys.macroTutorialSeen] = seen } }
     suspend fun setShowFilterLine(value: Boolean) { context.brainSettings.edit { it[Keys.showFilterLine] = value } }
     suspend fun setUseQuestionModel(value: Boolean) { context.brainSettings.edit { it[Keys.useQuestionModel] = value } }
+    suspend fun setReplyLanguage(value: String) { context.brainSettings.edit { it[Keys.replyLanguage] = if (value == "english" || value == "hinglish") value else "mix" } }
     suspend fun setWeekStart(value: String) { context.brainSettings.edit { it[Keys.weekStart] = if (value == "rolling") "rolling" else "Monday" } }
     suspend fun setNotificationCaptureMode(mode: com.cue.offlinebrain.notifications.ListenerMode, batterySaver: Boolean) {
         context.brainSettings.edit {

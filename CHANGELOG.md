@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.14
+
+- Hinglish questions: "aaj ke messages dikhao", "kal kisne call kiya", "papa ka missed call dikhao", "bank ka sms batao", "parso ke notification dikhao", "yaad rakhna …" and Hinglish greetings are turned into the English the fixed rules already understand. Family words find contacts ("papa" → Dad, "mummy" → Mom). Fixed word lists only, no AI.
+- Varied answers: the same question asked again gets different words (the last two wordings are not repeated). The numbers, names and times never change.
+- Reply language setting (Notifications → Questions about your data): Mix (default; Hinglish when you write Hinglish, sometimes otherwise), English only, or Hinglish only.
+- Mood line: when a message sounds angry, sad, worried, in a hurry or happy, the answer starts with a matching short line ("Sorry about that…", "Tension mat lo…", "Jaldi se:"). Read from fixed words only.
+- "Day before yesterday" now works in searches.
+- Diagnostics self-test keeps the fixed English wording.
+
 ## 1.0.13
 
 - Fix: offline voice input (Vosk) in the release APK. App shrinking was renaming parts of the JNA library Vosk needs, so the microphone could not start the speech engine. Those parts are now kept unchanged.
