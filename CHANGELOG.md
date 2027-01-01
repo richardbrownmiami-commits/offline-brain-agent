@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.16 (branch automation-agent)
+
+- Automation agent engine for data questions (calls, texts, notifications, notes, alarms, reminders). Fixed rules only, no AI chat model, no free-form SQL.
+- Important / suggestion layer: answers get "⚠ Needs attention" and "💡 Suggestion" lines with the facts copied from your data: missed calls from a saved contact you haven't called back (3 in 2 hours comes first as 🚨), bills or payments due and "action required" texts (same word lists as the Needs attention page), money that left your bank account in the last 24 hours, a reminder or alarm in the next 3 hours, notes still open after 3 days. Nothing important = the plain answer only. English and Hinglish.
+- Question counts: every data question is counted by its meaning ("missed calls today" = "aaj kitne miss call"). The ⓘ details show how many times you asked it.
+- Usual questions: a question asked 10 times in 30 days becomes usual. When the app opens it greets you and answers the top 3 usual questions with fresh data (at most every 30 minutes, text only, no search session opened). Questions about a fixed date are counted but not auto-answered.
+- Engine log: for each message, what it was understood as, rules or question model, how many items were found, which important/suggestion rules fired, the reply and how long it took. Newest 300 entries kept.
+- Settings → Notifications → Questions about your data → Automation agent: on/off switch, Show question counts, Show engine log, Reset question counts (typed YES).
+- Counts and log are stored encrypted with the phone's secure key. The Diagnostics self-test does not count or log.
+- Phone-only behavior is UNTESTED.
+
 ## 1.0.15
 
 - Microphone now uses the phone's built-in speech recognition (Google) instead of Vosk, because Vosk crashed the app on the user's phone. Language is set to English (India). Vosk is no longer started by the mic or the Diagnostics microphone test.
