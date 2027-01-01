@@ -259,6 +259,81 @@ fun NotificationsScreen(feature: NotificationViewModel, settings: AppSettings, o
                     }
                 }
             }
+            FeatureCard("Automation agent") {
+                var showCounts by remember { mutableStateOf(false) }
+                var showLog by remember { mutableStateOf(false) }
+                var showReset by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Answer my usual questions when I open the app")
+                        Text("Every data question is counted by its meaning (\"missed calls today\" and \"aaj kitne miss call\" are the same). Once you ask one 10 times in 30 days, the app greets you and answers up to 3 of them by itself when it opens (at most every 30 minutes). Questions about a fixed date are not auto-answered.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                    }
+                    Switch(settings.habitAutoAnswer, { vm.setHabitAutoAnswer(it) })
+                }
+                Text("Answers also get \"⚠ Needs attention\" and \"💡 Suggestion\" lines from fixed rules: missed calls you didn't return, bills due, money that left your account, reminders coming up, old open notes.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
+                OutlinedButton(onClick = { showCounts = true }, modifier = Modifier.fillMaxWidth()) { Text("Show question counts") }
+                OutlinedButton(onClick = { showLog = true }, modifier = Modifier.fillMaxWidth()) { Text("Show engine log") }
+                OutlinedButton(onClick = { showReset = true }, modifier = Modifier.fillMaxWidth()) { Text("Reset question counts") }
+                if (showCounts) {
+                    var lines by remember { mutableStateOf<List<String>?>(null) }
+                    LaunchedEffect(Unit) { lines = vm.questionCountLines() }
+                    AlertDialog(
+                        onDismissRequest = { showCounts = false },
+                        confirmButton = { TextButton(onClick = { showCounts = false }) { Text("Close") } },
+                        title = { Text("Question counts") },
+                        text = {
+                            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                                val l = lines
+                                when {
+                                    l == null -> Text("Loading…")
+                                    l.isEmpty() -> Text("No data questions counted yet.")
+                                    else -> l.forEach { Text("• $it", fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)) }
+                                }
+                            }
+                        }
+                    )
+                }
+                if (showLog) {
+                    var entries by remember { mutableStateOf<List<com.cue.offlinebrain.agent.EngineLogEntry>?>(null) }
+                    LaunchedEffect(Unit) { entries = vm.engineLogEntries() }
+                    AlertDialog(
+                        onDismissRequest = { showLog = false },
+                        confirmButton = { TextButton(onClick = { showLog = false }) { Text("Close") } },
+                        title = { Text("Engine log (newest first)") },
+                        text = {
+                            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                                val list = entries
+                                when {
+                                    list == null -> Text("Loading…")
+                                    list.isEmpty() -> Text("Nothing logged yet. Ask a question in Chat.")
+                                    else -> list.take(60).forEach { e ->
+                                        Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(e.at)) + " · ${e.millis} ms", color = MutedText, fontSize = 11.sp)
+                                        Text("You: ${e.question}", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                        Text("Understood as: ${e.understood}", fontSize = 12.sp)
+                                        Text("How: ${e.source} · found ${e.found} · rules: ${e.rules}" + if (e.askedTimes > 0) " · asked ${e.askedTimes}× in 30 days" else "", fontSize = 12.sp, color = MutedText)
+                                        Text("Reply: ${e.reply.take(220)}${if (e.reply.length > 220) "…" else ""}", fontSize = 12.sp, modifier = Modifier.padding(bottom = 10.dp))
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+                if (showReset) {
+                    var typed by remember { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = { showReset = false },
+                        title = { Text("Reset question counts?") },
+                        text = {
+                            Column {
+                                Text("All question counts go back to zero, so no question is \"usual\" any more. The engine log and your saved data are not touched. Type YES to confirm.")
+                                OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Type YES") })
+                            }
+                        },
+                        confirmButton = { TextButton(enabled = typed == "YES", onClick = { vm.resetQuestionCounts(); showReset = false }) { Text("Reset") } },
+                        dismissButton = { TextButton(onClick = { showReset = false }) { Text("Cancel") } }
+                    )
+                }
+            }
             FeatureCard("In-app alerts") {
                 Text("Successful captures can show a short in-app banner and a New item in Chat. Mute lists affect alerts only; matching notifications are still saved in local history. Calls and SMS previews hide their body; OTP digits are masked in speech unless you choose Read code.", color = MutedText, fontSize = 12.sp, lineHeight = 17.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -349,7 +349,7 @@ object SmsGrouper {
 }
 
 /** A search answer: [text] is the real answer shown in the bubble; [info] sits behind the ⓘ button. */
-data class SessionAnswer(val text: String, val info: String) {
+data class SessionAnswer(val text: String, val info: String, val items: List<SessionItem> = emptyList()) {
     val combined: String get() = if (info.isBlank()) text else "$text\n\n$info"
 }
 
@@ -527,7 +527,7 @@ class SessionEngine(private val data: SessionData, private val zone: ZoneId = Zo
             }
         }
         info += HINTS
-        return SessionAnswer(body, info.joinToString("\n"))
+        return SessionAnswer(body, info.joinToString("\n"), items)
     }
 
     private fun qualifier(f: SessionFilters): String = buildString {

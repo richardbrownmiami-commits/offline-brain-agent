@@ -84,6 +84,8 @@ data class AppSettings(
     val weekStart: String = "Monday",
     /** Chat reply wording: "mix" (English and Hinglish, varied), "english" or "hinglish". */
     val replyLanguage: String = "mix",
+    /** Automation agent: when the app opens, greet and answer the usual questions (asked 10+ times in 30 days). */
+    val habitAutoAnswer: Boolean = true,
     val notificationCaptureMode: String = "always",
     val listenerBatterySaver: Boolean = false
 )
@@ -142,6 +144,7 @@ class SettingsStore(private val context: Context) {
         val useQuestionModel = booleanPreferencesKey("use_question_model")
         val weekStart = stringPreferencesKey("week_start")
         val replyLanguage = stringPreferencesKey("reply_language")
+        val habitAutoAnswer = booleanPreferencesKey("habit_auto_answer")
         val notificationCaptureMode = stringPreferencesKey("notification_capture_mode")
         val listenerBatterySaver = booleanPreferencesKey("listener_battery_saver")
     }
@@ -194,6 +197,7 @@ class SettingsStore(private val context: Context) {
             useQuestionModel = prefs[Keys.useQuestionModel] ?: true,
             weekStart = prefs[Keys.weekStart] ?: "Monday",
             replyLanguage = prefs[Keys.replyLanguage] ?: "mix",
+            habitAutoAnswer = prefs[Keys.habitAutoAnswer] ?: true,
             notificationCaptureMode = prefs[Keys.notificationCaptureMode] ?: "always",
             listenerBatterySaver = prefs[Keys.listenerBatterySaver] ?: false
         )
@@ -252,6 +256,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setShowFilterLine(value: Boolean) { context.brainSettings.edit { it[Keys.showFilterLine] = value } }
     suspend fun setUseQuestionModel(value: Boolean) { context.brainSettings.edit { it[Keys.useQuestionModel] = value } }
     suspend fun setReplyLanguage(value: String) { context.brainSettings.edit { it[Keys.replyLanguage] = if (value == "english" || value == "hinglish") value else "mix" } }
+    suspend fun setHabitAutoAnswer(value: Boolean) { context.brainSettings.edit { it[Keys.habitAutoAnswer] = value } }
     suspend fun setWeekStart(value: String) { context.brainSettings.edit { it[Keys.weekStart] = if (value == "rolling") "rolling" else "Monday" } }
     suspend fun setNotificationCaptureMode(mode: com.cue.offlinebrain.notifications.ListenerMode, batterySaver: Boolean) {
         context.brainSettings.edit {

@@ -168,6 +168,16 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
                 _settingsReady.value = true
             }
         }
+        // Automation agent: when the app opens, greet and answer the usual questions with fresh data.
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                delay(700)
+                repository.habitGreeting()?.let { reply ->
+                    app.database.dao().addMessage(MessageEntity(role = "assistant", text = reply.plainText, replyJson = BrainReplyCodec.encode(reply)))
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { CrashLog.record("AGENT", "usual-questions greeting failed", error) }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try { repository.seedFaqs() }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -717,6 +727,15 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
     fun setUseQuestionModel(value: Boolean) = setting { setUseQuestionModel(value) }
     fun setWeekStart(value: String) = setting { setWeekStart(value) }
     fun setReplyLanguage(value: String) = setting { setReplyLanguage(value) }
+    fun setHabitAutoAnswer(value: Boolean) = setting { setHabitAutoAnswer(value) }
+    suspend fun questionCountLines(): List<String> = repository.questionCountLines()
+    suspend fun engineLogEntries(): List<com.cue.offlinebrain.agent.EngineLogEntry> = repository.engineLogEntries()
+    fun resetQuestionCounts() {
+        viewModelScope.launch {
+            try { repository.resetQuestionCounts(); _toast.value = "Question counts reset." }
+            catch (error: Exception) { CrashLog.record("AGENT", "question count reset failed", error); _toast.value = "Question counts could not be reset." }
+        }
+    }
     fun setNotificationKeepAliveEnabled(value: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             try {

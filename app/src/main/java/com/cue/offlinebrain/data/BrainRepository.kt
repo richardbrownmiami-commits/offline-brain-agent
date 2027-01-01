@@ -159,6 +159,99 @@ class BrainRepository(
     /** Remembers recent wordings so the same question does not get the same words twice in a row. */
     private val variety = ReplyVariety()
 
+    // ---- Automation agent: question counts, engine log, important/suggestion layer ----------------------------
+    private val questionStats by lazy {
+        com.cue.offlinebrain.agent.QuestionStats(if (sandbox) com.cue.offlinebrain.agent.MemoryTextStore() else KeystoreTextStore(context, "agent_question_stats"))
+    }
+    private val engineLog by lazy {
+        com.cue.offlinebrain.agent.EngineLog(if (sandbox) com.cue.offlinebrain.agent.MemoryTextStore() else KeystoreTextStore(context, "agent_engine_log"))
+    }
+    /** What the engine did for the message being handled, for the engine log. */
+    private data class EngineNote(val understood: String, val source: String, val found: Int, val rules: String, val askedTimes: Int)
+    @Volatile private var engineNote: EngineNote? = null
+
+    /** Adds the important / suggestion lines to a search answer (never in the self-test, never on page 2+). */
+    private suspend fun withInsights(answer: com.cue.offlinebrain.session.SessionAnswer, filters: SessionFilters, now: Long): Pair<String, List<com.cue.offlinebrain.agent.Insight>> {
+        if (sandbox || filters.page > 0 || answer.items.isEmpty()) return answer.text to emptyList()
+        val zone = java.time.ZoneId.systemDefault()
+        val insights = runCatching {
+            val since = com.cue.offlinebrain.agent.InsightRules.missedSince(answer.items, now)
+            val later = if (since != null) sessionData.items(SessionType.CALLS, since, now) else emptyList()
+            com.cue.offlinebrain.agent.InsightRules.find(answer.items, later, now, zone)
+        }.onFailure { CrashLog.record("AGENT", "insight rules failed", it) }.getOrDefault(emptyList())
+        return com.cue.offlinebrain.agent.AnswerComposer.compose(answer.text, insights, sessionEngine.phrasing.hinglish) to insights
+    }
+
+    /** Counts the question by meaning and notes what the engine did. Returns the new count (last 30 days). */
+    private fun recordQuestion(filters: SessionFilters, now: Long, source: String, found: Int, insights: List<com.cue.offlinebrain.agent.Insight>): Int {
+        if (sandbox) return 0
+        val shape = com.cue.offlinebrain.agent.QuestionShape.from(filters)
+        val times = if (filters.page == 0) runCatching { questionStats.record(shape, now) }
+            .onFailure { CrashLog.record("AGENT", "question count failed", it) }.getOrDefault(0) else 0
+        engineNote = EngineNote(shape.label(), source, found, insights.joinToString(", ") { "${it.level.name.lowercase()}:${it.rule}" }.ifBlank { "none" }, times)
+        return times
+    }
+
+    private fun usualNote(times: Int): String =
+        if (times >= questionStats.threshold) "⭐ You asked this $times times in ${questionStats.windowDays} days, so it's one of your usual questions: I'll answer it by myself when you open the app (Settings → Questions about your data → Automation agent).\n"
+        else if (times > 0) "Asked $times time${if (times == 1) "" else "s"} in ${questionStats.windowDays} days (at ${questionStats.threshold} it becomes a usual question I answer when you open the app).\n"
+        else ""
+
+    /**
+     * App opened: greet and answer the usual questions (asked 10+ times in 30 days, top 3) with fresh data.
+     * At most once every 30 minutes. Never opens a search session. Null: nothing to say.
+     */
+    suspend fun habitGreeting(now: Long = System.currentTimeMillis()): BrainReply.Text? = withContext(Dispatchers.IO) {
+        if (sandbox) return@withContext null
+        val prefs = currentPrefs()
+        if (!prefs.habitAutoAnswer) return@withContext null
+        val started = System.currentTimeMillis()
+        val habits = runCatching {
+            if (now - questionStats.lastGreetedAt() < 30 * 60_000L) emptyList() else questionStats.habits(now, 3)
+        }.onFailure { CrashLog.record("AGENT", "usual questions could not be read", it) }.getOrDefault(emptyList())
+        if (habits.isEmpty()) return@withContext null
+        runCatching { questionStats.markGreeted(now) }
+        val zone = java.time.ZoneId.systemDefault()
+        val phrasing = Phrasing(variety, Phrasing.choose(prefs.replyLanguage, false, variety))
+        sessionEngine.phrasing = phrasing
+        val hour = java.time.Instant.ofEpochMilli(now).atZone(zone).hour
+        val hello = when (hour) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; in 17..21 -> "Good evening"; else -> "Hi" }
+        val head = if (phrasing.hinglish) phrasing.pick("habit.head", listOf(""), listOf("$hello! Aapke roz ke sawaalon ke jawab:", "$hello! Ye raha jo aap aksar poochte ho:"))
+            else phrasing.pick("habit.head", listOf("$hello! Here's what you usually ask:", "$hello! Your usual questions, answered:", "$hello! I checked your usual questions:"))
+        val rules = mutableListOf<String>()
+        val parts = habits.map { h ->
+            val f = h.shape.toFilters(now, zone)
+            val answer = sessionEngine.reply(f, now)
+            val (text, insights) = withInsights(answer, f, now)
+            rules += insights.map { "${it.level.name.lowercase()}:${it.rule}" }
+            "▸ ${h.shape.label()}\n$text"
+        }
+        val reply = "$head\n\n" + parts.joinToString("\n\n")
+        runCatching {
+            engineLog.add(com.cue.offlinebrain.agent.EngineLogEntry(now, "(app opened)", habits.joinToString(" ; ") { "${it.shape.label()} ×${it.count}" }, "usual questions",
+                habits.size, rules.joinToString(", ").ifBlank { "none" }, reply, System.currentTimeMillis() - started))
+        }
+        BrainReply.Text(reply, "I answered these by myself because you asked each one ${questionStats.threshold} or more times in the last ${questionStats.windowDays} days. " +
+            "Turn this off, see the counts or reset them in Settings → Questions about your data → Automation agent.")
+    }
+
+    /** Settings: every counted question, most asked first: "Missed calls · today — 12 times in 30 days ⭐". */
+    suspend fun questionCountLines(): List<String> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        runCatching { questionStats.all(now) }.getOrDefault(emptyList()).map { (e, recent) ->
+            "${e.shape.label()} — $recent time${if (recent == 1) "" else "s"} in ${questionStats.windowDays} days (${e.total} in all)" +
+                if (recent >= questionStats.threshold && e.shape.autoEligible) " ⭐ usual" else ""
+        }
+    }
+
+    /** Settings: the engine log, newest first. */
+    suspend fun engineLogEntries(): List<com.cue.offlinebrain.agent.EngineLogEntry> = withContext(Dispatchers.IO) {
+        runCatching { engineLog.entries() }.getOrDefault(emptyList())
+    }
+
+    /** Settings → Reset question counts, only after typed YES. The engine log is kept. */
+    suspend fun resetQuestionCounts() = withContext(Dispatchers.IO) { questionStats.reset() }
+
     /**
      * Front door for one chat message. Hinglish is first turned into the English the fixed rules know; the answer is
      * then worded in English or Hinglish (Settings → reply language), varied, and opened with a line that matches
@@ -179,9 +272,22 @@ class BrainRepository(
             else Hinglish.toEnglish(original)
         val phrasing = Phrasing(variety, Phrasing.choose(prefs.replyLanguage, hinglish.isHinglish, variety), MoodReader.read(original))
         sessionEngine.phrasing = phrasing
+        val started = System.currentTimeMillis()
+        engineNote = null
         val reply = handleMessage(hinglish.text, onStep)
-        val textReply = reply as? BrainReply.Text ?: return reply
-        return textReply.copy(text = ReplyStyle.restyle(textReply.text, phrasing, isSmallTalk = smallTalkRouter.reply(hinglish.text) != null))
+        val final = (reply as? BrainReply.Text)?.let { it.copy(text = ReplyStyle.restyle(it.text, phrasing, isSmallTalk = smallTalkRouter.reply(hinglish.text) != null)) } ?: reply
+        // Engine log: how this message was understood and answered (Settings → Automation agent → Engine log).
+        runCatching {
+            val note = engineNote
+            engineLog.add(com.cue.offlinebrain.agent.EngineLogEntry(
+                at = started, question = original,
+                understood = note?.understood ?: ("Not a data search" + if (hinglish.text != original) " · read as “${hinglish.text}”" else ""),
+                source = note?.source ?: "other skill (${reply::class.simpleName ?: "reply"})",
+                found = note?.found ?: 0, rules = note?.rules ?: "none",
+                reply = final.plainText, millis = System.currentTimeMillis() - started, askedTimes = note?.askedTimes ?: 0
+            ))
+        }.onFailure { CrashLog.record("AGENT", "engine log write failed", it) }
+        return final
     }
 
     private suspend fun handleMessage(text: String, onStep: (String) -> Unit): BrainReply {
@@ -567,9 +673,11 @@ class BrainRepository(
         lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
         log(if (opens) "session_start" else "session_follow_up", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, filters.describe("default time") + if (modelNote.isNotEmpty()) " [model]" else "")
         val answer = sessionEngine.reply(filters, now)
+        val (text, insights) = withInsights(answer, filters, now)
+        val times = recordQuestion(filters, now, if (modelNote.isNotEmpty()) "rules + question model" else "rules", answer.items.size, insights)
         val opened = if (opens && current == null) "Search session started (badge is green).\n" else if (opens) "New search (old filters cleared).\n" else ""
         // The bubble shows only the real answer; filters, session notes and help sit behind the ⓘ button.
-        return BrainReply.Text(answer.text, opened + modelNote + answer.info)
+        return BrainReply.Text(text, opened + modelNote + usualNote(times) + answer.info)
     }
 
     /**
@@ -591,9 +699,11 @@ class BrainRepository(
         lastRouteDecision = RouteDecision.Data(com.cue.offlinebrain.events.DatasetSpec.EVENTS.name, evidence)
         log("session_start", ActivityLog.SOURCE_ROUTER, ActivityLog.STATUS_OK, m.filters.describe("default time") + " [model]")
         val answer = sessionEngine.reply(m.filters, now)
+        val (text, insights) = withInsights(answer, m.filters, now)
+        val times = recordQuestion(m.filters, now, "question model", answer.items.size, insights)
         return BrainReply.Text(
-            answer.text,
-            "Search session started (badge is green).\n" +
+            text,
+            "Search session started (badge is green).\n" + usualNote(times) +
                 "🤖 Understood as: ${m.added.joinToString(", ")} (on-device question model). If that's wrong, tap Cancel and ask again with a data word: calls, sms, notifications or notes.\n" +
                 answer.info
         )
