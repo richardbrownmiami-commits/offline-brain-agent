@@ -39,8 +39,8 @@ android {
         applicationId = "com.cue.offlinebrain"
         minSdk = 30
         targetSdk = 30
-        versionCode = 15
-        versionName = "1.0.14"
+        versionCode = 16
+        versionName = "1.0.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("armeabi-v7a") }
         buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitCommitHash\"")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.15
+
+- Microphone now uses the phone's built-in speech recognition (Google) instead of Vosk, because Vosk crashed the app on the user's phone. Language is set to English (India). Vosk is no longer started by the mic or the Diagnostics microphone test.
+- If the phone has no speech recognition service, the app shows a message and an "Open speech settings" button instead of crashing.
+- Spoken answers are unchanged (Piper, Android voice as fallback).
+- Phone-only behavior is UNTESTED.
+
 ## 1.0.14
 
 - Hinglish questions: "aaj ke messages dikhao", "kal kisne call kiya", "papa ka missed call dikhao", "bank ka sms batao", "parso ke notification dikhao", "yaad rakhna …" and Hinglish greetings are turned into the English the fixed rules already understand. Family words find contacts ("papa" → Dad, "mummy" → Mom). Fixed word lists only, no AI.

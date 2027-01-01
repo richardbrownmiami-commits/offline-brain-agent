@@ -346,13 +346,13 @@ class BrainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleVoice() {
         if (voiceJob?.isActive == true) stopVoice()
         else {
-            // The microphone always uses offline Vosk (Android's recognizer is often missing on Xiaomi phones).
+            // The microphone uses the phone's built-in (Google) speech recognition. Vosk crashed on the user's phone.
             _voiceStatus.value = null
-            startVoice()
+            startAndroidVoice(VoiceEngineMode.ANDROID)
         }
     }
 
-    fun runVoiceDiagnostic() = startVoice(diagnosticOnly = true)
+    fun runVoiceDiagnostic() = startAndroidVoice(VoiceEngineMode.ANDROID, diagnosticOnly = true)
 
     fun stopVoice() {
         if (voiceJob?.isActive != true) {

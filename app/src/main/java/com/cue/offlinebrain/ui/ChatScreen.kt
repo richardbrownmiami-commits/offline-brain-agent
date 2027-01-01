@@ -307,7 +307,7 @@ internal fun ChatScreen(feature: ChatViewModel, settings: AppSettings) {
     val startSelectedVoice = {
         hapticMicStart()
         androidVoiceSeconds = 12
-        vm.startVoice() // always offline Vosk
+        vm.startAndroidVoice(VoiceEngineMode.ANDROID) // phone's built-in (Google) speech recognition; Vosk crashed on the user's phone
     }
     val micListening = speechSession.listening || voiceRecording
     val micSessionActive = micListening || speechSession.processing || voiceProgress != null
